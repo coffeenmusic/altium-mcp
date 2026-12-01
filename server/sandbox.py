@@ -112,7 +112,8 @@ TEMPLATE_GLOBALS = [
 # global, so a variable with one of these names hides the function and the
 # template stops compiling ("; expected" where it calls Round(...)). Kept in
 # sync with SandboxScript/Sandbox.pas by test_template_builtins_called.
-TEMPLATE_BUILTINS = ["Round", "Copy", "Length", "Pos", "Trim"]
+TEMPLATE_BUILTINS = ["Round", "Copy", "Length", "Pos", "Trim", "BoolToStr", "FormatFloat", "IntToStr",
+                     "LowerCase", "StrToFloat", "StringOfChar", "StringReplace", "UpperCase"]
 
 # Pascal's reserved words, and the directives and type names that failed the
 # same way when used as a name, with messages such as "Error in declaration

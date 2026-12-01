@@ -3915,11 +3915,7 @@ begin
     else if (Kind = 'JUNCTION') or (Kind = 'NOERC') then
     begin
         if Kind = 'JUNCTION' then
-        begin
-            Obj := SchServer.SchObjectFactory(eJunction, eCreate_GlobalCopy);
-            // The global copy can hold a dark red (128); Altium's default is navy
-            Obj.Color := 8388608;
-        end
+            Obj := SchServer.SchObjectFactory(eJunction, eCreate_GlobalCopy)
         else
             Obj := SchServer.SchObjectFactory(eNoERC, eCreate_GlobalCopy);
         Obj.Location := Point(StrToInt(GetFieldFromPipeString(Rec, 1)), StrToInt(GetFieldFromPipeString(Rec, 2)));
