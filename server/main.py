@@ -8359,7 +8359,8 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
 
     The OutJob's project must be open in Altium. A PDF (Publish) container
     reports output_file and output_verified: true once Altium has written
-    that file. output_verified is false for generated-file containers and
+    that file, waiting up to 300 s for it (a large schematic PDF takes
+    longer than a minute). output_verified is false for generated-file containers and
     for PDFs that Altium names itself (after each output, or from an
     expression). When a PDF already exists and the container prompts before
     overwriting (the default), Altium asks in a dialog and the run waits for

@@ -121,6 +121,12 @@ class LintTest(unittest.TestCase):
         self.assertIn("line 4", problems[0])
         self.assertIn("Corner", problems[0])
 
+    def test_var_array_create_refused(self):
+        problems = self.lint("var\n  A : Variant;\nA := VarArrayCreate([0, 9], varInteger);")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("line 3", problems[0])
+        self.assertIn("TList", problems[0])
+
     def test_record_reads_through_typed_variables_allowed(self):
         # Read live on Altium 26.10 from a schematic rectangle and a PCB
         # component; the production units read them the same way
@@ -302,6 +308,16 @@ class DeclarationTest(unittest.TestCase):
                                      "begin\n    Result := 1;\nend;\nI1 := F(1);")
         self.assertEqual(len(sandbox.check_declarations(sp)), 2)
 
+    def test_variable_hiding_a_builtin_the_template_calls(self):
+        sp = sandbox.split_var_block("var\n    Round, X : Integer;\nX := 1;")
+        problems = sandbox.check_declarations(sp)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("line 2", problems[0])
+        self.assertIn("hides the built-in Round()", problems[0])
+        # A routine's local is not global: it cannot hide the template's call
+        sp = sandbox.split_var_block("procedure P;\nvar\n    Round : Integer;\nbegin\nend;\nP;")
+        self.assertEqual(sandbox.check_declarations(sp), [])
+
     def test_skip_lint_skips_reserved_words_only(self):
         sp = sandbox.split_var_block("var\n    Label, S1 : Integer;\nprocedure Read(Unit : Integer);\n"
                                      "begin\nend;\nRead(1);")
@@ -317,6 +333,11 @@ class DeclarationTest(unittest.TestCase):
         self.assertEqual(len(problems), 2)
         self.assertIn("'S1' is already declared", problems[0])
         self.assertIn("'MM' is already a sandbox name", problems[1])
+
+    def test_template_builtins_called(self):
+        code = sandbox.strip_strings_and_comments(TEMPLATE)
+        for name in sandbox.TEMPLATE_BUILTINS:
+            self.assertRegex(code, r"(?i)\b" + name + r"\s*\(", name)
 
     def test_template_globals_listed(self):
         code = sandbox.strip_strings_and_comments(TEMPLATE)
