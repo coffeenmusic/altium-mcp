@@ -1783,12 +1783,16 @@ begin
     end;
 end;
 
-function GetERCViolations(ROOT_DIR: String; DoCompile: Boolean; ProjectPath: String): String;
+// The project's compiler violations. The compiled project keeps the ones a
+// No ERC directive suppresses too (Altium's Messages panel leaves them out):
+// they are counted in "suppressed" and listed only when asked for, marked.
+function GetERCViolations(ROOT_DIR: String; DoCompile: Boolean; ProjectPath: String; IncludeSuppressed: Boolean): String;
 var
     Project     : IProject;
     Violation   : IViolation;
     I, Level    : Integer;
-    NFatal, NError, NWarning : Integer;
+    NFatal, NError, NWarning, NSuppressed : Integer;
+    Suppressed  : Boolean;
     ResultProps : TStringList;
     ViolArray   : TStringList;
     ItemProps   : TStringList;
@@ -1805,7 +1809,7 @@ begin
     if DoCompile then
         Project.DM_Compile;
 
-    NFatal := 0; NError := 0; NWarning := 0;
+    NFatal := 0; NError := 0; NWarning := 0; NSuppressed := 0;
 
     ResultProps := TStringList.Create;
     ViolArray := TStringList.Create;
@@ -1814,14 +1818,24 @@ begin
         begin
             Violation := Project.DM_Violations(I);
             Level := Violation.DM_ErrorLevel;
-            if Level = 3 then Inc(NFatal);
-            if Level = 2 then Inc(NError);
-            if Level = 1 then Inc(NWarning);
+            Suppressed := Violation.DM_IsSuppressed;
+            if Suppressed then
+            begin
+                Inc(NSuppressed);
+                if not IncludeSuppressed then Continue;
+            end
+            else
+            begin
+                if Level = 3 then Inc(NFatal);
+                if Level = 2 then Inc(NError);
+                if Level = 1 then Inc(NWarning);
+            end;
             ItemProps := TStringList.Create;
             try
                 AddJSONProperty(ItemProps, 'level', ErrorLevelName(Level));
                 AddJSONProperty(ItemProps, 'type', Violation.DM_DescriptorString);
                 AddJSONProperty(ItemProps, 'detail', Violation.DM_DetailString);
+                if Suppressed then AddJSONBoolean(ItemProps, 'suppressed', True);
                 ViolArray.Add(BuildJSONObject(ItemProps, 1));
             finally
                 ItemProps.Free;
@@ -1831,7 +1845,8 @@ begin
         AddJSONProperty(ResultProps, 'project_path', Project.DM_ProjectFullPath);
         AddJSONBoolean(ResultProps, 'compiled', DoCompile);
         AddProjectSheetStatus(Project, ResultProps);
-        AddJSONInteger(ResultProps, 'total', ViolArray.Count);
+        AddJSONInteger(ResultProps, 'total', NFatal + NError + NWarning);
+        AddJSONInteger(ResultProps, 'suppressed', NSuppressed);
         AddJSONInteger(ResultProps, 'fatal', NFatal);
         AddJSONInteger(ResultProps, 'errors', NError);
         AddJSONInteger(ResultProps, 'warnings', NWarning);
