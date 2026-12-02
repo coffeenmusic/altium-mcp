@@ -85,6 +85,47 @@ begin
     LibComp.GroupIterator_Destroy(Iter);
 end;
 
+// The layer a footprint record names, eNoLayer for a name that is none.
+// String2Layer knows Altium's fixed names ('Top Overlay', 'Mechanical Layer
+// 1') but neither the name the editor shows for a mechanical layer
+// ('Mechanical 1') nor one the library gave it ('Top Courtyard'), and
+// answers eNoLayer for those without complaint. Named caches the library's
+// own names (filled at the first name that needs them).
+function FootprintLayer(PcbLib: IPCB_Library; LayerName: String; Named: TStringList): Integer;
+var
+    U     : String;
+    N, i  : Integer;
+    Mech  : IPCB_MechanicalLayer;
+begin
+    Result := String2Layer(Trim(LayerName));
+    if (Result <> eNoLayer) then Exit;
+    U := UpperCase(Trim(LayerName));
+    if (U = '') then Exit;
+    if (Copy(U, 1, 11) = 'MECHANICAL ') then
+    begin
+        N := StrToIntDef(Trim(Copy(U, 12, 8)), 0);
+        if (N >= 1) and (N <= MAX_MECH_LAYERS) then
+        begin
+            Result := ILayer.MechanicalLayer(N);
+            Exit;
+        end;
+    end;
+    if (PcbLib = nil) then Exit;
+    if (Named.Count = 0) then
+    begin
+        Named.Add('=');
+        for i := 1 to MAX_MECH_LAYERS do
+        begin
+            Mech := PcbLib.Board.LayerStack_V7.LayerObject_V7[ILayer.MechanicalLayer(i)];
+            if (Mech <> nil) then
+                if (Named.IndexOfName(UpperCase(Mech.Name)) < 0) then
+                    Named.Add(UpperCase(Mech.Name) + '=' + IntToStr(ILayer.MechanicalLayer(i)));
+        end;
+    end;
+    if (Named.IndexOfName(U) >= 0) then
+        Result := StrToIntDef(Named.Values[U], eNoLayer);
+end;
+
 // Create many footprints in a single script run from a spec file (plain
 // text, pipe-delimited; coords in mils, layers as names, shapes/hole types
 // as raw enum ints - symmetric with get_footprint_primitives):
@@ -133,6 +174,10 @@ var
     Matched     : Boolean;
     Shown       : Boolean;
     Problems    : TStringList;
+    LayerNames  : TStringList;
+    LayerId     : Integer;
+    HighLayerId : Integer;
+    LayerField  : Integer;
 
 
 begin
@@ -146,6 +191,7 @@ begin
     FailedArray := TStringList.Create;
     ResultProps := TStringList.Create;
     Problems := TStringList.Create;
+    LayerNames := TStringList.Create;
     LibComp := nil;
     PcbLib := nil;
     CurMode := '';
@@ -172,6 +218,38 @@ begin
             Kind := UpperCase(Trim(GetFieldFromPipeString(Line, 0)));
 
             try
+                // The record's layer. An object given a layer that is none
+                // is dropped by Altium later, without a word (a 3D body
+                // when another footprint is shown), so it is refused here.
+                LayerField := 0;
+                LayerId := eNoLayer;
+                HighLayerId := eNoLayer;
+                if (LibComp <> nil) and ((Kind = 'MODEL3D') or (CurMode <> 'EDITFOOTPRINT')) then
+                begin
+                    if (Kind = 'REGION') then LayerField := 1
+                    else if (Kind = 'MODEL3D') then LayerField := 2
+                    else if (Kind = 'PAD') or (Kind = 'VIA') then LayerField := 5
+                    else if (Kind = 'TRACK') or (Kind = 'FILL') or (Kind = 'TEXT') then LayerField := 6
+                    else if (Kind = 'ARC') then LayerField := 7;
+                end;
+                if (LayerField > 0) then
+                begin
+                    FieldValue := Trim(GetFieldFromPipeString(Line, LayerField));
+                    LayerId := FootprintLayer(PcbLib, FieldValue, LayerNames);
+                    if (LayerId <> eNoLayer) and (Kind = 'VIA') then
+                    begin
+                        FieldValue := Trim(GetFieldFromPipeString(Line, 6));
+                        HighLayerId := FootprintLayer(PcbLib, FieldValue, LayerNames);
+                        if (HighLayerId = eNoLayer) then LayerId := eNoLayer;
+                    end;
+                    if (LayerId = eNoLayer) then
+                    begin
+                        Problems.Add('"' + JSONEscapeString(LibComp.Name + ': line ' + IntToStr(i + 1) + ': ' + Kind +
+                            ' left out - unknown layer "' + FieldValue + '"') + '"');
+                        Kind := '';
+                    end;
+                end;
+
                 if (Kind = 'FPLIB') then
                 begin
                     // Stop unless that library is now the focused one -
@@ -271,7 +349,7 @@ begin
                                            MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 6)))));
                             Body.Model := Model;
                             Body.SetState_FromModel;
-                            Body.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 2)));
+                            Body.Layer := LayerId;
                             Body.MoveByXY(OX + MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 7)))),
                                           OY + MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 8)))));
                             // Added to the footprint itself, a body for the
@@ -307,7 +385,7 @@ begin
                         Pad.Mode := ePadMode_Simple;
                     Pad.x := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 2))));
                     Pad.y := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
-                    Pad.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 5)));
+                    Pad.Layer := LayerId;
                     Pad.Plated := (Trim(GetFieldFromPipeString(Line, 6)) = '1');
                     Pad.HoleSize := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 7))));
                     Pad.HoleType := StrToInt(Trim(GetFieldFromPipeString(Line, 8)));
@@ -349,7 +427,7 @@ begin
                     Track.x2 := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Track.y2 := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
                     Track.Width := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5))));
-                    Track.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Track.Layer := LayerId;
                     LibComp.AddPCBObject(Track);
                     PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
                 end
@@ -362,7 +440,7 @@ begin
                     Arc.StartAngle := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4)));
                     Arc.EndAngle := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5)));
                     Arc.LineWidth := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 6))));
-                    Arc.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 7)));
+                    Arc.Layer := LayerId;
                     LibComp.AddPCBObject(Arc);
                     PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Arc.I_ObjectAddress);
                 end
@@ -374,7 +452,7 @@ begin
                     Fill.x2Location := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Fill.y2Location := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
                     Fill.Rotation := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5)));
-                    Fill.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Fill.Layer := LayerId;
                     LibComp.AddPCBObject(Fill);
                     PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Fill.I_ObjectAddress);
                 end
@@ -385,8 +463,8 @@ begin
                     Via.y := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 2))));
                     Via.Size := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Via.HoleSize := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
-                    Via.LowLayer := String2Layer(Trim(GetFieldFromPipeString(Line, 5)));
-                    Via.HighLayer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Via.LowLayer := LayerId;
+                    Via.HighLayer := HighLayerId;
                     LibComp.AddPCBObject(Via);
                     PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Via.I_ObjectAddress);
                 end
@@ -402,7 +480,7 @@ begin
                         V := V + 2;
                     end;
                     Region.SetOutlineContour(Contour);
-                    Region.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 1)));
+                    Region.Layer := LayerId;
                     Region.Kind := StrToInt(Trim(GetFieldFromPipeString(Line, 2)));
                     LibComp.AddPCBObject(Region);
                     PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Region.I_ObjectAddress);
@@ -414,7 +492,7 @@ begin
                     Text.YLocation := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 2))));
                     Text.Size := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Text.Width := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
-                    Text.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Text.Layer := LayerId;
                     Text.MirrorFlag := (Trim(GetFieldFromPipeString(Line, 7)) = '1');
                     Text.UseTTFonts := (Trim(GetFieldFromPipeString(Line, 8)) = '1');
                     // <NL> placeholder carries embedded newlines through the
@@ -475,6 +553,7 @@ begin
         FailedArray.Free;
         ResultProps.Free;
         Problems.Free;
+        LayerNames.Free;
     end;
 end;
 

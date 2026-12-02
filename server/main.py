@@ -2391,6 +2391,12 @@ async def create_footprints_batch(ctx: Context, spec_file: str) -> str:
                 library unless embed is 0. Read the result back with
                 get_footprint_primitives (bodies_3d); its rotations and
                 z offset appear only once the library is saved.
+            A layer is Altium's name for it ("Top Overlay", "Multi Layer",
+            "Mechanical Layer 13", as get_footprint_primitives reports
+            them), the name the editor shows for a mechanical layer
+            ("Mechanical 13"), or the name the library gave one ("Top
+            Courtyard"). A record whose layer is none of these is left
+            out and listed in problems.
 
     The library is left modified and unsaved; the user saves it.
 
