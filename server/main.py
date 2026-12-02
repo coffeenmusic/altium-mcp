@@ -2641,7 +2641,10 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
       add_power_port    x, y, text, [style: bar, arrow, circle, wave,
                         power_ground, signal_ground, earth], [orientation
                         0-3, default 1 = up], [show_net_name]
-      add_junction      x, y
+      add_junction      x, y, [color: '#RRGGBB'; default is the
+                        preference for manual junctions, dark red as
+                        Altium ships; '#000080' is the navy of
+                        automatic junctions]
       add_no_erc        x, y
       add_port          x, y (its left end, or bottom end when vertical),
                         name, [io_type: unspecified, output, input,

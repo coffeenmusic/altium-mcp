@@ -41,7 +41,7 @@ OPS = {
     "add_wire": (("points",), ()),
     "add_net_label": (("x", "y", "text"), ("orientation", "justification")),
     "add_power_port": (("x", "y", "text"), ("style", "orientation", "show_net_name")),
-    "add_junction": (("x", "y"), ()),
+    "add_junction": (("x", "y"), ("color",)),
     "add_port": (("x", "y", "name"), ("io_type", "style", "width")),
     "add_no_erc": (("x", "y"), ()),
     "delete_at": (("kind", "x", "y"), ("text",)),
@@ -312,7 +312,10 @@ def encode_operations(operations: list, unit: str = "mil") -> Tuple[List[str], s
                 lines.append("|".join(["PORT", c(op["x"]), c(op["y"]), str(io), str(style),
                                        c(width), _text(op["name"], "name")]))
             elif kind in ("add_junction", "add_no_erc"):
-                lines.append("|".join(["JUNCTION" if kind == "add_junction" else "NOERC", c(op["x"]), c(op["y"])]))
+                fields = ["JUNCTION" if kind == "add_junction" else "NOERC", c(op["x"]), c(op["y"])]
+                if op.get("color") is not None:
+                    fields.append(_colour(op["color"], "color"))
+                lines.append("|".join(fields))
             elif kind == "edit_sheet_symbol":
                 def opt(k, what="coordinate"):
                     return "" if op.get(k) is None else c(op[k], what)

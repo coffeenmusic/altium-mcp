@@ -24,6 +24,12 @@ class EncodeTest(unittest.TestCase):
         # 1 mm is 39.37 mil: kept exact in internal units
         self.assertEqual(one({"op": "add_junction", "x": 1, "y": 25.4}, "mm"), "JUNCTION|393701|10000000")
 
+    def test_junction_colour(self):
+        # '#RRGGBB' -> Altium's 0x00BBGGRR; navy 000080 is 8388608
+        self.assertEqual(one({"op": "add_junction", "x": 0, "y": 0, "color": "#000080"}), "JUNCTION|0|0|8388608")
+        with self.assertRaisesRegex(AssertionError, "color is '#RRGGBB'"):
+            one({"op": "add_junction", "x": 0, "y": 0, "color": "navy"})
+
     def test_move_component_keeps_what_is_not_given(self):
         self.assertEqual(one({"op": "move_component", "designator": "R1", "rotation": 90}),
                          "MOVE|R1|0|||1|-1")

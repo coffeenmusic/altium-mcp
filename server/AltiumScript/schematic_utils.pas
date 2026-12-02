@@ -3919,6 +3919,10 @@ begin
         else
             Obj := SchServer.SchObjectFactory(eNoERC, eCreate_GlobalCopy);
         Obj.Location := Point(StrToInt(GetFieldFromPipeString(Rec, 1)), StrToInt(GetFieldFromPipeString(Rec, 2)));
+        // JUNCTION|x|y|color: an optional colour (0x00BBGGRR); without it
+        // the user's preference for manual junctions stays
+        if GetFieldFromPipeString(Rec, 3) <> '' then
+            Obj.Color := StrToInt(GetFieldFromPipeString(Rec, 3));
         SchRegister(Doc, Obj);
         Result := True;
     end
