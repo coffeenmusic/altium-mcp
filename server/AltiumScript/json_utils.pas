@@ -26,7 +26,7 @@ end;
 // as \uXXXX, so the response is pure ASCII whatever codepage SaveToFile uses.
 // (A description with curly quotes and a trademark sign came out with a bare
 // double quote and broke every tool that dumps all components.)
-function JSONEscapeString(const S: String): String;
+function JSONEscapeChars(const S: String): String;
 var
     i, Code : Integer;
     Hex : String;
@@ -58,6 +58,52 @@ begin
                 + Copy(Hex, (Code mod 16) + 1, 1)
         else
             Result := Result + S[i];
+    end;
+end;
+
+// JSONEscapeChars for text of any length. Appending one character at a time
+// to the result copies the whole result each time, so a 300 KB reply (the
+// layout of a routed board) took most of a minute. Long text is escaped line
+// by line instead: a line of plain characters is taken as it is, any other
+// goes through JSONEscapeChars, and the lines are joined in one step. A line
+// break of any kind comes out as \n, as before.
+function JSONEscapeString(const S: String): String;
+var
+    Lines : TStringList;
+    Line  : String;
+    i, j, Code, Last : Integer;
+    Plain : Boolean;
+begin
+    if Length(S) <= 512 then
+    begin
+        Result := JSONEscapeChars(S);
+        Exit;
+    end;
+    Lines := TStringList.Create;
+    try
+        Lines.Text := S;
+        for i := 0 to Lines.Count - 1 do
+        begin
+            Line := Lines[i];
+            Plain := True;
+            for j := 1 to Length(Line) do
+            begin
+                Code := Ord(Line[j]);
+                if (Code < 32) or (Code > 126) or (Code = 34) or (Code = 92) then
+                begin
+                    Plain := False;
+                    Break;
+                end;
+            end;
+            if not Plain then Lines[i] := JSONEscapeChars(Line);
+        end;
+        Result := StringReplace(Lines.Text, #13#10, '\n', REPLACEALL);
+        // Lines.Text ends every line with a break; S may not have ended with one
+        Last := Ord(S[Length(S)]);
+        if (Last <> 10) and (Last <> 13) and (Length(Result) >= 2) then
+            Result := Copy(Result, 1, Length(Result) - 2);
+    finally
+        Lines.Free;
     end;
 end;
 

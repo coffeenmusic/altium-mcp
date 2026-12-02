@@ -7013,8 +7013,8 @@ end;
 // handle: the spatial iterator can return an object twice, while two
 // identical objects are two). Complete goes False once Items holds Limit
 // records, and the search stops there.
-procedure GeoCollect(Prim: IPCB_Primitive; Rec: String; Items, Seen: TStringList; Limit: Integer;
-                     var Total: Integer; var Complete: Boolean);
+procedure GeoCollect(Prim: IPCB_Primitive; Rec: String; PlainTail: String; Items, Seen: TStringList;
+                     Limit: Integer; var Total: Integer; var Complete: Boolean);
 var
     Key : String;
 begin
@@ -7023,7 +7023,10 @@ begin
     if Seen.IndexOf(Key) >= 0 then Exit;
     Seen.Add(Key);
     Total := Total + 1;
-    Items.Add('"' + JSONEscapeString(Rec) + '"');
+    // PlainTail is text of digits and separators only (a region's contours,
+    // which can be megabytes): it needs no escaping, and escaping reads
+    // every character
+    Items.Add('"' + JSONEscapeString(Rec) + PlainTail + '"');
     if Items.Count >= Limit then Complete := False;
 end;
 
@@ -7051,32 +7054,45 @@ begin
         R := Prim.BoundingRectangle;
         if (R.Left <= X2) and (R.Right >= X1) and (R.Bottom <= Y2) and (R.Top >= Y1) then
             if (Prim.ObjectId <> ePolyObject) or GeoPolygonTouchesBox(Prim, X1, Y1, X2, Y2) then
-                GeoCollect(Prim, GeoRecord(Prim), Items, Seen, Limit, Total, Complete);
+                GeoCollect(Prim, GeoRecord(Prim), '', Items, Seen, Limit, Total, Complete);
         Prim := It.NextPCBObject;
     end;
     Board.BoardIterator_Destroy(It);
 end;
 
 // A region's outline for drawing: its contours joined by '~', each 's:' (solid)
-// or 'h:' (hole) followed by x,y points joined by ';'
+// or 'h:' (hole) followed by x,y points joined by ';'. Each contour is
+// fetched once and its points are joined through a string list: fetching
+// the contour again for every point and adding to one string point by point
+// took minutes on a board with large pours.
 function GeoContours(Region: IPCB_Region): String;
 var
-    GP   : IDispatch;
-    K, I : Integer;
-    Part : String;
+    GP, C  : IDispatch;
+    K, I, N : Integer;
+    Part   : String;
+    Points : TStringList;
 begin
     Result := '';
-    GP := Region.GeometricPolygon;
-    for K := 0 to GP.Count - 1 do
-    begin
-        if GP.IsHole(K) then Part := 'h:' else Part := 's:';
-        for I := 0 to GP.Contour(K).Count - 1 do
+    Points := TStringList.Create;
+    try
+        GP := Region.GeometricPolygon;
+        for K := 0 to GP.Count - 1 do
         begin
-            if I > 0 then Part := Part + ';';
-            Part := Part + IntToStr(GP.Contour(K).x(I)) + ',' + IntToStr(GP.Contour(K).y(I));
+            C := GP.Contour(K);
+            N := C.Count;
+            Points.Clear;
+            for I := 0 to N - 1 do
+                Points.Add(IntToStr(C.x(I)) + ',' + IntToStr(C.y(I)));
+            // the list's text is its lines, each ended by a line break
+            Part := StringReplace(Points.Text, #13#10, ';', REPLACEALL);
+            if (Length(Part) > 0) and (Copy(Part, Length(Part), 1) = ';') then
+                Part := Copy(Part, 1, Length(Part) - 1);
+            if GP.IsHole(K) then Part := 'h:' + Part else Part := 's:' + Part;
+            if K > 0 then Result := Result + '~';
+            Result := Result + Part;
         end;
-        if K > 0 then Result := Result + '~';
-        Result := Result + Part;
+    finally
+        Points.Free;
     end;
 end;
 
@@ -7122,7 +7138,7 @@ var
     Prim  : IPCB_Primitive;
     LayerIt : IPCB_LayerObjectIterator;
     Items, Props, Stack, Seen : TStringList;
-    Rec   : String;
+    Rec, Tail : String;
     Total : Integer;
     Complete : Boolean;
 begin
@@ -7145,12 +7161,13 @@ begin
         while (Prim <> nil) and Complete do
         begin
             Rec := '';
+            Tail := '';
             if GeoTouchesBox(Prim, X1, Y1, X2, Y2) and (IncludeHidden or not GeoHidden(Prim)) then
                 Rec := GeoRecord(Prim);
             // For drawing: the outline of a region, not just its bounds
             if Shapes and (Rec <> '') and (Prim.ObjectId = eRegionObject) then
-                Rec := Rec + '|' + GeoContours(Prim);
-            GeoCollect(Prim, Rec, Items, Seen, Limit, Total, Complete);
+                Tail := '|' + GeoContours(Prim);
+            GeoCollect(Prim, Rec, Tail, Items, Seen, Limit, Total, Complete);
             Prim := It.NextPCBObject;
         end;
         Board.SpatialIterator_Destroy(It);
