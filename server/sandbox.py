@@ -108,6 +108,13 @@ TEMPLATE_GLOBALS = [
     "SbxProjectUnsaved", "SbxNormPath", "SbxFindDoc", "SbxBody", "Run",
 ]
 
+# Built-in functions the template's own code calls. The script's var block is
+# global, so a variable with one of these names hides the function and the
+# template stops compiling ("; expected" where it calls Round(...)). Kept in
+# sync with SandboxScript/Sandbox.pas by test_template_builtins_called.
+TEMPLATE_BUILTINS = ["Round", "Copy", "Length", "Pos", "Trim", "BoolToStr", "FormatFloat", "IntToStr",
+                     "LowerCase", "StrToFloat", "StringOfChar", "StringReplace", "UpperCase"]
+
 # Pascal's reserved words, and the directives and type names that failed the
 # same way when used as a name, with messages such as "Error in declaration
 # block" or "Label name expected" (checked in AD25 for Label, Object, Unit,
@@ -429,12 +436,17 @@ def check_declarations(split: SplitScript, reserved_words: bool = True) -> List[
     (skip_lint) leaves out the reserved-word check, for a word it has wrong."""
     problems = []
     taken = {n.lower(): n for n in TEMPLATE_NAMES + TEMPLATE_GLOBALS}
+    builtins = {n.lower() for n in TEMPLATE_BUILTINS}
     reserved = RESERVED_WORDS if reserved_words else set()
     for decl, src in zip(split.decls, split.decl_src):
         for name in declared_names([decl]):
             if name.lower() in reserved:
                 problems.append(f"line {src}: '{name}' is a reserved word and cannot name a variable; "
                                 f"rename it (e.g. {name}_)")
+            elif name.lower() in builtins:
+                problems.append(f"line {src}: a variable named '{name}' hides the built-in {name}() "
+                                f"that the sandbox calls, and the script stops compiling; rename it "
+                                f"(e.g. {name}_)")
             elif name.lower() in taken:
                 problems.append(f"line {src}: '{name}' is already declared by the sandbox; use it without "
                                 f"declaring it, or pick another name")
@@ -490,6 +502,8 @@ KNOWN_CRASHES = [
     (r"\bGetState_DescriptionString\b", "crashes when called on objects from a schematic iterator"),
     (r"\bDM_PortObjects\b", "crashes"),
     (r"\bDM_PartDesignator\b", "does not exist; use DM_LogicalPartDesignator"),
+    (r"\bVarArrayCreate\b", "hangs the sandbox (\"Catastrophic failure\", no result); "
+     "use a TList of integers or a TStringList"),
     (r"\.Tag\b", "schematic objects have no Tag property"),
     (r"\bObj\d\s*:=\s*TStringList\.Create\b",
      "a TStringList held in an IDispatch variable (Obj1..Obj9) crashes when indexed; "

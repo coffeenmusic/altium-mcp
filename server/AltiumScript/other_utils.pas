@@ -1070,10 +1070,11 @@ end;
 function WaitForFileWritten(TargetFile: String; StartTime: TDateTime; TimeoutSec: Integer): Boolean;
 var
     Deadline: TDateTime;
-    Age: Integer;
+    Age, Polls: Integer;
 begin
     Result := False;
     Deadline := Now + TimeoutSec / 86400;
+    Polls := 0;
     repeat
         Age := FileAge(TargetFile);
         if Age <> -1 then
@@ -1083,7 +1084,31 @@ begin
                 Exit;
             end;
         Sleep(250);
+        // A long wait is progress, not a hang: keeps the server's
+        // no-progress timeout from stopping the command
+        Polls := Polls + 1;
+        if Polls mod 20 = 0 then
+            ReportProgress;
     until Now > Deadline;
+end;
+
+// Whether any output of the OutJob is enabled for container number Medium
+// of the output group in Section
+function ContainerHasOutputs(IniFile: TIniFile; Section: String; Medium: Integer): Boolean;
+var
+    N : Integer;
+begin
+    Result := False;
+    N := 1;
+    while IniFile.ReadString(Section, 'OutputType' + IntToStr(N), DEFAULT) <> DEFAULT do
+    begin
+        if IniFile.ReadString(Section, 'OutputEnabled' + IntToStr(N) + '_OutputMedium' + IntToStr(Medium), '0') <> '0' then
+        begin
+            Result := True;
+            Exit;
+        end;
+        N := N + 1;
+    end;
 end;
 
 // Run selected output job containers with simplified logic, from
@@ -1242,7 +1267,19 @@ begin
                                             'Altium decides the PDF name or folder for this container, so the PDF was not checked');
                                         SuccessCount := SuccessCount + 1;
                                     end
-                                    else if WaitForFileWritten(TargetFile, StartTime, 15) then
+                                    // A large schematic PDF can take well over
+                                    // 15 s after the Print process returns. The
+                                    // long wait is only for a run that can write
+                                    // a file: with no output in the container, or
+                                    // without the project, the answer is known.
+                                    else if not ContainerHasOutputs(IniFile, S, J) then
+                                    begin
+                                        AddJSONBoolean(ContainerResultProps, 'success', False);
+                                        AddJSONProperty(ContainerResultProps, 'error',
+                                            'No PDF written: no output of the OutJob is enabled for this container');
+                                    end
+                                    else if ((Project <> Nil) and WaitForFileWritten(TargetFile, StartTime, 300)) or
+                                            ((Project = Nil) and WaitForFileWritten(TargetFile, StartTime, 15)) then
                                     begin
                                         AddJSONBoolean(ContainerResultProps, 'success', True);
                                         AddJSONBoolean(ContainerResultProps, 'output_verified', True);
@@ -1256,7 +1293,7 @@ begin
                                                 'No PDF written. The OutJob''s project is not open in Altium, so there are no project documents to print.')
                                         else
                                             AddJSONProperty(ContainerResultProps, 'error',
-                                                'No PDF written to the output file within 15 s');
+                                                'No PDF written to the output file within 300 s');
                                     end;
                                 end
                                 else
