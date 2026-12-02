@@ -62,10 +62,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
+
+from altium_files import read_altium_text
 
 BODY_BEGIN = "// === BEGIN EXPERIMENT"
 BODY_END = "// === END EXPERIMENT"
@@ -84,6 +87,7 @@ LOG_TOKEN = "%LOG_PATH%"
 OUT_TOKEN = "%OUT_PATH%"
 GUARD_TOKEN = "%GUARD_SECONDS%"
 UNDO_TOKEN = "%UNDO_PATH%"
+TEXT_TOKEN = "%TEXT_PATH%"
 BODY_INDENT = " " * 8
 VARS_INDENT = " " * 4
 
@@ -105,7 +109,7 @@ TEMPLATE_GLOBALS = [
     "SandboxLog", "SandboxTick", "SbxSaveUndo", "SbxPreProcess", "SbxPostProcess", "SbxPcbPreProcess",
     "SbxPcbPostProcess", "SbxCloseUndo", "MM", "OpenSchDoc", "SaveDoc", "FmtNum", "FmtMM", "ParseNum",
     "ParseMM", "SbxSnapDocs", "SbxDocState", "SbxNoteDoc", "SbxNoteDocsAfter", "SbxCloseDoc",
-    "SbxProjectUnsaved", "SbxNormPath", "SbxFindDoc", "SbxBody", "Run",
+    "SbxProjectUnsaved", "SbxNormPath", "SbxFindDoc", "SbxBody", "Run", "SbxText", "SbxTexts", "SbxUtf8",
 ]
 
 # Built-in functions the template's own code calls. The script's var block is
@@ -273,6 +277,73 @@ def strip_strings_and_comments(code: str) -> str:
             out.append(c)
             i += 1
     return "".join(out)
+
+
+# Altium reads a script file in the Windows ANSI code page, whatever the file
+# says about itself (a UTF-8 file with a byte order mark is read as ANSI too).
+ANSI_CODEC = "mbcs" if sys.platform == "win32" else "cp1252"
+
+
+def _in_code_page(text: str) -> bool:
+    try:
+        text.encode(ANSI_CODEC, errors="strict")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def externalise_text(code: str) -> Tuple[str, List[str], List[str]]:
+    """(code, texts, problems) for writing a script in the ANSI code page.
+
+    A string literal with a character outside the code page (an omega on a
+    western Windows) becomes SbxText(n), and its text goes into texts: the
+    template loads those from a UTF-8 file, which Altium does read as
+    Unicode. Such a character in a comment becomes '?'. Anywhere else it is
+    a problem, reported with its line. Line breaks are kept, so line numbers
+    still match the script as it was written."""
+    out, texts, problems = [], [], []
+    i, n, line = 0, len(code), 1
+    while i < n:
+        c = code[i]
+        if c == "'":
+            j = i + 1
+            while j < n:
+                if code[j] == "'" and j + 1 < n and code[j + 1] == "'":
+                    j += 2
+                    continue
+                if code[j] == "'" or code[j] == "\n":
+                    break
+                j += 1
+            closed = j < n and code[j] == "'"
+            literal = code[i:j + 1] if closed else code[i:j]
+            if closed and not _in_code_page(literal):
+                out.append(f"SbxText({len(texts)})")
+                texts.append(literal[1:-1].replace("''", "'"))
+            else:
+                out.append(literal)
+            i = j + 1 if closed else j
+        elif code.startswith("//", i) or c == "{" or code.startswith("(*", i):
+            if code.startswith("//", i):
+                j = code.find("\n", i)
+                j = n if j < 0 else j
+            else:
+                end = "}" if c == "{" else "*)"
+                j = code.find(end, i + 1)
+                j = n if j < 0 else j + len(end)
+            comment = code[i:j]
+            out.append("".join(ch if _in_code_page(ch) else "?" for ch in comment))
+            line += comment.count("\n")
+            i = j
+        else:
+            if c == "\n":
+                line += 1
+            elif not _in_code_page(c):
+                problems.append(f"line {line}: the character {c!r} (U+{ord(c):04X}) is outside a string and "
+                                f"outside the Windows code page Altium reads scripts in; remove it or put "
+                                f"it in a quoted string")
+            out.append(c)
+            i += 1
+    return "".join(out), texts, problems
 
 
 def _blank_strings_and_comments(code: str) -> str:
@@ -629,6 +700,7 @@ class BuiltScript:
     body_first_line: int          # 1-based line in `text` of the script body's first line
     vars_first_line: int          # 1-based line in `text` of the first user declaration
     routines_first_line: int = 0  # 1-based line in `text` of the first routine line
+    texts: List[str] = field(default_factory=list)   # literals taken out, see externalise_text
 
 
 def _pascal_string(s: str) -> str:
@@ -637,11 +709,14 @@ def _pascal_string(s: str) -> str:
 
 def build_script(template: str, script: str, log_path: str, out_path: str,
                  guard_seconds: int = 60, undo_path: str = "",
-                 snapshot_docs: List[str] = ()) -> BuiltScript:
+                 snapshot_docs: List[str] = (), text_path: str = "") -> BuiltScript:
     """Fill the template: user declarations, routines and script body with
     their loops guarded and their undo groups tracked, the log/result/undo
     paths, the loop guard's deadline, and the snapshotted documents whose
-    state is logged before the script runs."""
+    state is logged before the script runs. String literals that the ANSI
+    code page cannot hold are taken out of the script (see externalise_text)
+    and returned in BuiltScript.texts, to be written to text_path."""
+    script, texts, _ = externalise_text(script)
     split = split_var_block(script)
     decls = split.decls
     body = track_undo(guard_loops("\n".join(split.body), split.body_offset + 1)).split("\n")
@@ -653,7 +728,8 @@ def build_script(template: str, script: str, log_path: str, out_path: str,
         if template.count(begin) != 1 or template.count(end) != 1:
             raise ValueError(f"template must contain the {what} markers exactly once")
     text = (template.replace(LOG_TOKEN, log_path).replace(OUT_TOKEN, out_path)
-            .replace(GUARD_TOKEN, str(int(guard_seconds))).replace(UNDO_TOKEN, undo_path))
+            .replace(GUARD_TOKEN, str(int(guard_seconds))).replace(UNDO_TOKEN, undo_path)
+            .replace(TEXT_TOKEN, text_path))
 
     def fill(src, begin, end, lines, indent):
         pre, rest = src.split(begin, 1)
@@ -670,7 +746,7 @@ def build_script(template: str, script: str, log_path: str, out_path: str,
     text, _ = fill(text, DOCS_BEGIN, DOCS_END, [f"SbxNoteDoc({_pascal_string(p)});" for p in snapshot_docs],
                    VARS_INDENT)
     text, body_first = fill(text, BODY_BEGIN, BODY_END, body, BODY_INDENT)
-    return BuiltScript(text, split, body_first, vars_first, routines_first)
+    return BuiltScript(text, split, body_first, vars_first, routines_first, texts)
 
 
 def map_error_line(built: BuiltScript, message: str) -> Optional[dict]:
@@ -1123,6 +1199,12 @@ class RunFiles:
         return self.script.with_name(self.script.stem + "_undo.txt")
 
     @property
+    def text(self) -> Path:
+        """String literals the script file cannot hold, one per line, UTF-8
+        with a byte order mark (see externalise_text)."""
+        return self.script.with_name(self.script.stem + "_text.txt")
+
+    @property
     def run_id(self) -> str:
         return self.script.stem
 
@@ -1171,8 +1253,12 @@ class Sandbox:
     def write(self, files: RunFiles, script: str, guard_seconds: int = 60,
               snapshot_docs: List[str] = ()) -> BuiltScript:
         built = build_script(self.template.read_text(encoding="utf-8"), script, str(files.log),
-                             str(files.result), guard_seconds, str(files.undo), snapshot_docs)
-        files.script.write_text(built.text, encoding="utf-8")
+                             str(files.result), guard_seconds, str(files.undo), snapshot_docs,
+                             str(files.text))
+        if built.texts:
+            files.text.write_text("\n".join(built.texts) + "\n", encoding="utf-8-sig")
+        # In the ANSI code page: that is how Altium reads the file
+        files.script.write_text(built.text, encoding=ANSI_CODEC, errors="replace")
         return built
 
     def run_quick(self, script: str, timeout: float = 30.0,
@@ -1188,7 +1274,7 @@ class Sandbox:
         files = self.new_run_files("Helper")
         if not self._run_until_done(files, script, timeout, closed_dialogs):
             return None
-        return read_when_ready(files.result, lambda p: p.read_text(encoding="utf-8", errors="replace"))
+        return read_when_ready(files.result, read_altium_text)
 
     def launch(self, files: RunFiles) -> None:
         cmd = (f'"{self.altium_exe}" -RScriptingSystem:RunScriptFile('

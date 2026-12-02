@@ -48,10 +48,23 @@ var
     SbxUndoPath  : String;
     // Documents the tool snapshotted, see SbxNoteDoc
     SbxSnapDocs  : TStringList;
+    // The script's string literals that the script file cannot hold, see SbxText
+    SbxTexts     : TStringList;
     // The script's own var block (filled in by the run_altium_script tool).
     // Global, so the script's functions and procedures can use it too.
     // === USER VARS (filled in by the run_altium_script tool) ===
     // === END USER VARS ===
+
+// Have a list save as UTF-8 (with a byte order mark, which the tool reads),
+// so that text outside the Windows code page comes back as it is. The log
+// and the result are written this way.
+procedure SbxUtf8(Lines : TStringList);
+begin
+    try
+        Lines.DefaultEncoding := TEncoding.UTF8;
+    except
+    end;
+end;
 
 procedure SandboxLog(Msg: String);
 begin
@@ -360,6 +373,15 @@ begin
     end;
 end;
 
+// A string literal of the script with characters outside the Windows code
+// page (an omega, say). Altium reads this file in that code page, so the tool
+// takes such literals out, writes them to a UTF-8 file and puts SbxText(n)
+// in their place.
+function SbxText(Index : Integer) : String;
+begin
+    Result := SbxTexts[Index];
+end;
+
 // === USER ROUTINES (filled in by the run_altium_script tool) ===
 // === END USER ROUTINES ===
 
@@ -377,6 +399,10 @@ begin
     LogPath := '%LOG_PATH%';
     OutPath := '%OUT_PATH%';
     LogLines := TStringList.Create;
+    SbxUtf8(LogLines);
+    SbxTexts := TStringList.Create;
+    if FileExists('%TEXT_PATH%') then
+        SbxTexts.LoadFromFile('%TEXT_PATH%');
     SbxGuardUntil := Now + %GUARD_SECONDS% / 86400;
     SbxGuardTripped := False;
     SbxUndoDocs := TList.Create;
@@ -415,10 +441,12 @@ begin
         SbxCloseUndo;
         SbxNoteDocsAfter;
         SbxSnapDocs.Free;
+        SbxTexts.Free;
         SandboxLog('sandbox end');
 
         OutLines := TStringList.Create;
         try
+            SbxUtf8(OutLines);
             OutLines.Text := ResultText;
             OutLines.SaveToFile(OutPath);
         finally

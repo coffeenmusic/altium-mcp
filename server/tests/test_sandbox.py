@@ -351,6 +351,47 @@ class DeclarationTest(unittest.TestCase):
                 self.assertIn(n.strip(), sandbox.TEMPLATE_NAMES + sandbox.TEMPLATE_GLOBALS)
 
 
+class TextOutsideTheCodePageTest(unittest.TestCase):
+    def test_plain_script_unchanged(self):
+        code = "S1 := 'abc';  // note\nI1 := 2;"
+        self.assertEqual(sandbox.externalise_text(code), (code, [], []))
+
+    def test_literal_taken_out(self):
+        code, texts, problems = sandbox.externalise_text("S1 := '10 k\u03a9';\nS2 := 'It''s \u6f22';\nS3 := 'plain';")
+        self.assertEqual(code, "S1 := SbxText(0);\nS2 := SbxText(1);\nS3 := 'plain';")
+        self.assertEqual(texts, ["10 k\u03a9", "It's \u6f22"])
+        self.assertEqual(problems, [])
+
+    def test_comment_and_code(self):
+        code, texts, problems = sandbox.externalise_text("// \u03a9 here\n{ and \u03a9\n here }\n\u03a9 := 1;")
+        self.assertEqual(code, "// ? here\n{ and ?\n here }\n\u03a9 := 1;")
+        self.assertEqual(texts, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("line 4", problems[0])
+        self.assertIn("U+03A9", problems[0])
+
+    def test_quote_inside_a_comment_is_not_a_string(self):
+        code, texts, _ = sandbox.externalise_text("// don't\nS1 := '\u03a9';")
+        self.assertEqual(code, "// don't\nS1 := SbxText(0);")
+        self.assertEqual(texts, ["\u03a9"])
+
+    def test_built_script(self):
+        b = sandbox.build_script(TEMPLATE, "S1 := '\u03a9';\nResultText := S1;", r"C:\x\log.txt", r"C:\x\out.txt",
+                                 text_path=r"C:\x\text.txt")
+        self.assertEqual(b.texts, ["\u03a9"])
+        self.assertIn("S1 := SbxText(0);", b.text)
+        self.assertIn(r"SbxTexts.LoadFromFile('C:\x\text.txt');", b.text)
+        self.assertNotIn("%TEXT_PATH%", b.text)
+        # line numbers still point at the script as written
+        self.assertEqual(b.text.splitlines()[b.body_first_line].strip(), "ResultText := S1;")
+        b.text.encode(sandbox.ANSI_CODEC)   # nothing left that the script file cannot hold
+
+    def test_template_saves_log_and_result_as_utf8(self):
+        code = sandbox.strip_strings_and_comments(TEMPLATE)
+        self.assertIn("SbxUtf8(LogLines)", code)
+        self.assertIn("SbxUtf8(OutLines)", code)
+
+
 class PrecedenceTest(unittest.TestCase):
     def problems(self, code):
         return sandbox.precedence_problems(sandbox.strip_strings_and_comments(code))

@@ -1736,6 +1736,12 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
       a PreProcess without PostProcess are refused before Altium is called:
       a script that dies between PreProcess and PostProcess leaves Altium's
       undo history broken until Altium is restarted.
+    - Text outside ASCII works in quoted strings ('10 kΩ ±1 %'), and comes
+      back as it is in the result and the log. Altium reads a script file in
+      the Windows code page, so the tool passes a string with other
+      characters to the script through a UTF-8 file (it becomes SbxText(n)
+      in the script Altium runs; it cannot be a const). Such a character
+      outside a string is refused. Chr() cannot make one: it keeps 8 bits.
     - Every dialog the tool answers is saved as a picture first, listed in
       "dialog_snapshots": Altium's own message boxes cannot be read from
       outside, so open the picture to see the message.
@@ -1814,7 +1820,8 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
     split = sandbox.split_var_block(script)
     script_names = sandbox.declared_names(split.decls) + [r.name for r in sandbox.routines(split)]
     problems = (sandbox.check_declarations(split, reserved_words=not skip_lint) + sandbox.check_routines(split)
-                + sandbox.check_script(split.body, script_names, split.body_offset))
+                + sandbox.check_script(split.body, script_names, split.body_offset)
+                + sandbox.externalise_text(script)[2])
     if problems:
         refused = {"success": False, "error": "refused before execution: the script would not compile",
                    "problems": problems, "executor_wedged": False}
@@ -2669,8 +2676,12 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         unit: puts the label on the nearest wire end to its
                         target, 100 mil by default)
       delete_at         kind (wire, net_label, power_port, junction, no_erc,
-                        port, note), x, y, [text]: removes a wire passing
-                        through the point, or the object located there
+                        port, note), x, y, [text]: removes the object
+                        located at the point, or every wire passing through
+                        it - each whole wire, all its segments. A short stub
+                        at a pin can be the end of a long wire with corners:
+                        check with get_schematic_data what the wire is
+                        before deleting it, or the net opens elsewhere
     "part" picks one part of a multi-part component (1 = A, ...).
     The add_* operations with x, y also take "at": "U20.VCC" instead, to
     place a label, port, power port, junction or no-ERC on a pin. Pins are
