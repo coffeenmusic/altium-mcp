@@ -1745,6 +1745,14 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
     - Every dialog the tool answers is saved as a picture first, listed in
       "dialog_snapshots": Altium's own message boxes cannot be read from
       outside, so open the picture to see the message.
+    - A dialog the script raises is closed for you after a few seconds, the
+      way its close button would, and named in "dismissed_dialog_titles".
+      A question is answered by that: a "save changes?" prompt closed this
+      way can discard the unsaved edits. So do not let a script raise one.
+      To close a document, save it or set D.Modified := False first, then
+      Client.CloseDocument(D). Avoid the process WorkspaceManager:CloseObject:
+      it acts on the focused project whatever FileName it is given, and
+      asks about every unsaved document in it.
     - Helpers: MM(mm) converts millimetres to internal units;
       OpenSchDoc(path) returns the ISch_Document, opening the file if needed
       (GetSchDocumentByPath alone returns nil for a closed file, and a call on
@@ -8130,7 +8138,8 @@ async def get_project_components(ctx: Context, include_parameters: bool = False,
 
 
 @_tool(read_only=True)
-async def get_erc_violations(ctx: Context, compile: bool = True, project_path: str = "") -> str:
+async def get_erc_violations(ctx: Context, compile: bool = True, project_path: str = "",
+                             include_suppressed: bool = False) -> str:
     """
     Compile a project and list its ERC/compiler violations.
 
@@ -8146,20 +8155,29 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
     missing_on_disk. Compiling does not save any document (Altium may
     refresh the derived .PrjPcbStructure file).
 
+    A violation that a No ERC directive on the sheet suppresses is left out,
+    as in Altium's Messages panel, and counted in "suppressed". Which
+    violations a directive suppresses is its own setting (all, or the kinds
+    chosen in it).
+
     Args:
         compile (bool): Compile before reading (default True). False returns
             the violations of the last compilation.
         project_path (str): Full path of the .PrjPcb to compile.
+        include_suppressed (bool): Also list the suppressed violations,
+            each marked "suppressed": true (default False).
 
     Returns:
         str: JSON with project_path, unsaved_in_altium, missing_on_disk,
-             total, fatal, errors, warnings and violations
-             [{level, type, detail}]
+             total, suppressed, fatal, errors, warnings and violations
+             [{level, type, detail}]. total, fatal, errors and warnings
+             count the violations that are not suppressed.
     """
     project_path, error = _project_path(project_path)
     if error:
         return json.dumps({"success": False, "error": error})
-    return await _simple_command("get_erc_violations", {"compile": compile, "project_path": project_path},
+    return await _simple_command("get_erc_violations", {"compile": compile, "project_path": project_path,
+                                                        "include_suppressed": bool(include_suppressed)},
                                  "ERC violations")
 
 

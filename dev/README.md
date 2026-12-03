@@ -44,13 +44,11 @@ hostile to automation:
 
 ## Screenshots are a standing TOP priority
 
-**SOLVED - use dev/render_sheet.py.** Headless render via Select All +
-Sch:Copy: Altium puts a properly framed metafile on the clipboard (the same
-mechanism that pastes schematics into Word); the script extracts and
-rasterizes it to PNG. No window, no foreground, no paint state - always
-CURRENT content. Overwrites the user clipboard; avoid mid copy-paste.
-
-    python dev/render_sheet.py <sheet-path> <out.png> [width]
+**SOLVED - use the `render_sheet` tool of the server.** It draws the sheet
+from the saved .SchDoc file: no window, no foreground, no clipboard. (The
+earlier dev/render_sheet.py copied the sheet to the clipboard as a metafile;
+it is reported to fail now (#117) and it overwrote the user's clipboard,
+so it is gone.)
 
 Everything below documents why window capture cannot work here and remains
 only for capturing Altium UI state (dialogs, panels).
