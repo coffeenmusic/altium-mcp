@@ -3227,20 +3227,33 @@ var
     Iter : ISch_Iterator;
     Impl : ISch_Implementation;
     Old  : TInterfaceList;
-    F, N, i : Integer;
+    F, N, i, Vis : Integer;
 begin
     Comp.SourceLibraryName := GetFieldFromPipeString(Rec, First + 1);
     Comp.LibraryPath := '*';
     Comp.DatabaseTableName := GetFieldFromPipeString(Rec, First + 2);
     Comp.DesignItemId := GetFieldFromPipeString(Rec, First + 3);
+    // Without a Comment column the symbol keeps its own comment. A symbol with
+    // none shows its name, as on parts Altium placed from a DbLib; one left at
+    // the library editor's '*' shows the key
+    if GetFieldFromPipeString(Rec, 8) = '' then
+    begin
+        if Comp.Comment.Text = '' then Comp.Comment.Text := Comp.LibReference
+        else if Comp.Comment.Text = '*' then Comp.Comment.Text := GetFieldFromPipeString(Rec, First + 3);
+    end;
     if GetFieldFromPipeString(Rec, First + 4) <> '' then
         Comp.ComponentDescription := GetFieldFromPipeString(Rec, First + 4);
     F := First + 5;
     N := StrToInt(GetFieldFromPipeString(Rec, F));
     for i := 0 to N - 1 do
+    begin
+        // Visible On Add: a parameter the symbol already has keeps its own
+        // visibility unless the map asks for it to be shown
+        Vis := StrToInt(GetFieldFromPipeString(Rec, F + 2 + 3 * i));
+        if (Vis = 0) and (FindSchText(Comp, GetFieldFromPipeString(Rec, F + 1 + 3 * i)) <> nil) then Vis := -1;
         SetSchParameter(Comp, GetFieldFromPipeString(Rec, F + 1 + 3 * i),
-                        GetFieldFromPipeString(Rec, F + 3 + 3 * i),
-                        StrToInt(GetFieldFromPipeString(Rec, F + 2 + 3 * i)));
+                        GetFieldFromPipeString(Rec, F + 3 + 3 * i), Vis);
+    end;
     F := F + 1 + 3 * N;
     N := StrToIntDef(GetFieldFromPipeString(Rec, F), 0);
     if N = 0 then Exit;

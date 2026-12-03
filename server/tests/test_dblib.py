@@ -95,7 +95,7 @@ class DbLibTest(unittest.TestCase):
         self.assertEqual(op["library"], os.path.join(self.dir, "Resistor", "R.SchLib"))
         self.assertEqual(op["db_description"], "Resistor 1k")
         self.assertEqual(op["db_footprints"], ["R0603"])
-        self.assertEqual(op["comment"], "R-1K")
+        self.assertEqual(op["comment"], "")      # no Comment column: the symbol keeps its own
         params = {n: (v, vis) for n, v, vis in op["db_parameters"]}
         self.assertEqual(params["Value"], ("1k", True))
         self.assertEqual(params["Tolerance"], ("0,5%", False))   # percent format, decimal comma
@@ -203,6 +203,163 @@ class DbLibTest(unittest.TestCase):
             self.assertIsNone(dblib._find_file(lib, "X.SchLib"))
         with mock.patch.object(dblib, "SEARCH_MAX_DIRS", 2):
             self.assertIsNone(dblib._find_file(lib, "X.SchLib"))
+
+
+ACCESS_DBLIB = """[OutputDatabaseLinkFile]
+Version=1.1
+[DatabaseLinks]
+ConnectionString=Provider=Microsoft.ACE.OLEDB.12.0;Data Source=Parts.mdb;Persist Security Info=False
+AddMode=3
+LeftQuote=[
+RightQuote=]
+LibraryDatabaseType=Microsoft Access
+LibraryDatabasePath=Parts.mdb
+DatabasePathRelative=1
+LibrarySearchPath=Symbols
+SearchSubDirectories=1
+[Table1]
+TableName=Parts Query
+Enabled=True
+UserWhere=0
+UserWhereText=[PartNr] = '{PartNr}'
+[Table2]
+TableName=Old
+Enabled=False
+[Table3]
+TableName=Plain
+Enabled=True
+UserWhereText=
+[FieldMap1]
+Options=FieldName=Parts Query.Symbol|TableNameOnly=Parts Query|FieldNameOnly=Symbol|FieldType=1|ParameterName=[Library Ref]|VisibleOnAdd=False|AddMode=0
+[FieldMap2]
+Options=FieldName=Parts Query.Footprint|TableNameOnly=Parts Query|FieldNameOnly=Footprint|FieldType=1|ParameterName=[Footprint Ref]|VisibleOnAdd=False|AddMode=0
+[FieldMap3]
+Options=FieldName=Parts Query.Other Symbol|TableNameOnly=Parts Query|FieldNameOnly=Other Symbol|FieldType=1|ParameterName=|VisibleOnAdd=False|AddMode=0
+"""
+
+
+class DatabaseTest(unittest.TestCase):
+    """A DbLib on a database that is not an Excel file: the row comes from
+    run_selects, replaced here (the real one needs Windows and a provider)."""
+    def setUp(self):
+        from tests.test_schematic_check import compound_file
+        self.dir = tempfile.mkdtemp()
+        self.lib = os.path.join(self.dir, "Lib.DbLib")
+        with open(self.lib, "w") as f:
+            f.write(ACCESS_DBLIB)
+        os.makedirs(os.path.join(self.dir, "Symbols", "Deep"))
+        header = b"|HEADER=Protel for Windows - Schematic Library Editor Binary File Version 5.0|CompCount=2" \
+                 b"|LibRef0=CAP|CompDescr0=|PartCount0=2|LibRef1=RES-2|CompDescr1=|PartCount1=2"
+        self.schlib = os.path.join(self.dir, "Symbols", "Deep", "Passives.SchLib")
+        with open(self.schlib, "wb") as f:
+            f.write(compound_file(header.ljust(5000, b"\0"), b"x"))
+        with open(os.path.join(self.dir, "Symbols", "Broken.SchLib"), "wb") as f:
+            f.write(b"not a compound file")
+        self.row = dblib.Row({"PartNr": "P-1", "Symbol": "res-2", "Footprint": "R0603", "Other Symbol": "X",
+                              "Value": "1k", "Tolerance": "", "Gain": "0,5"})
+        self.asked = []
+
+    def _selects(self, lib, selects, value=None):
+        self.asked.append((selects, value))
+        if value is None:
+            return [[dblib.Row({"First": "", "Second": ""})] for _ in selects]
+        return [[self.row] if "Parts Query" in s else [] for s in selects]
+
+    def _place(self, **extra):
+        with mock.patch.object(dblib, "run_selects", self._selects):
+            return dblib.place_operation(dict({"op": "place_component", "dblib": self.lib, "part_number": " P-1 "},
+                                              **extra))
+
+    def test_read_dblib(self):
+        lib = dblib.read_dblib(self.lib)
+        self.assertFalse(dblib.is_excel(lib))
+        self.assertEqual(lib["tables"], ["Parts Query", "Plain"])
+        self.assertEqual(lib["table_keys"], {"Parts Query": "PartNr"})
+        self.assertEqual(lib["database"], os.path.join(self.dir, "Parts.mdb"))
+
+    def test_connection_string(self):
+        lib = dblib.read_dblib(self.lib)
+        self.assertEqual(dblib._connection_string(lib),
+                         f"Provider=Microsoft.ACE.OLEDB.12.0;Data Source={os.path.join(self.dir, 'Parts.mdb')};"
+                         f"Persist Security Info=False;Mode=Read")
+        other = dict(lib, connection="Provider=SQLOLEDB;Data Source=server;Initial Catalog=Parts;", database="")
+        self.assertEqual(dblib._connection_string(other), "Provider=SQLOLEDB;Data Source=server;Initial Catalog=Parts")
+        self.assertEqual(dblib._connection_string(dict(lib, connection="")),
+                         f"Provider=Microsoft.ACE.OLEDB.12.0;Data Source={lib['database']};Mode=Read")
+
+    def test_place_operation(self):
+        op = self._place()
+        self.assertEqual((op["symbol"], op["db_table"], op["db_key"]), ("res-2", "Parts Query", "P-1"))
+        self.assertEqual(op["library"], self.schlib)             # found by the symbol's name, below the search path
+        self.assertEqual(op["db_footprints"], ["R0603"])
+        self.assertEqual(op["comment"], "")
+        params = {n: v for n, v, _ in op["db_parameters"]}
+        # The library's AddMode 3: a blank column is left out; a column mapped to no parameter too
+        self.assertEqual(params, {"PartNr": "P-1", "Value": "1k", "Gain": "0,5"})
+        # One call for the first column of the table without a key, one for the rows
+        (first, no_value), (selects, value) = self.asked
+        self.assertEqual((first, no_value), (["SELECT * FROM [Plain]"], None))
+        self.assertEqual(selects, ["SELECT * FROM [Parts Query] WHERE [PartNr] = ?",
+                                   "SELECT * FROM [Plain] WHERE [First] = ?"])
+        self.assertEqual(value, "P-1")
+
+    def test_table_given(self):
+        self._place(table="parts query")
+        self.assertEqual(self.asked, [(["SELECT * FROM [Parts Query] WHERE [PartNr] = ?"], "P-1")])
+        with self.assertRaisesRegex(dblib.DbLibError, "no enabled table 'Old'"):
+            self._place(table="Old")
+
+    def test_not_found_and_errors(self):
+        self.row = dblib.Row({"PartNr": "P-1", "Symbol": "NONE"})
+        with self.assertRaisesRegex(dblib.DbLibError, "no .SchLib next to Lib.DbLib or on its search path holds"):
+            self._place()
+        with mock.patch.object(dblib, "run_selects", lambda lib, s, value=None: [[] for _ in s]):
+            with self.assertRaisesRegex(dblib.DbLibError, "'P-9' is not a key in Lib.DbLib"):
+                dblib.place_operation({"dblib": self.lib, "part_number": "P-9", "table": "Parts Query"})
+        failed = lambda lib, s, value=None: [dblib.DbLibError("no such table") for _ in s]  # noqa: E731
+        with mock.patch.object(dblib, "run_selects", failed):
+            with self.assertRaisesRegex(dblib.DbLibError, "cannot look up 'P-1' in Lib.DbLib: Parts Query: no such"):
+                dblib.place_operation({"dblib": self.lib, "part_number": "P-1", "table": "Parts Query"})
+
+    def test_names_are_quoted_or_refused(self):
+        lib = dblib.read_dblib(self.lib)
+        self.assertEqual(dblib._quoted(lib, "My Table"), "[My Table]")
+        for bad in ("a]b", "a;b", "a\nb"):
+            with self.assertRaisesRegex(dblib.DbLibError, "cannot be used in a query"):
+                dblib._quoted(lib, bad)
+
+    def test_schlib_symbols(self):
+        self.assertEqual(dblib.schlib_symbols(self.schlib), frozenset({"cap", "res-2"}))
+        self.assertEqual(dblib.schlib_symbols(os.path.join(self.dir, "Symbols", "Broken.SchLib")), frozenset())
+        self.assertEqual(dblib.schlib_symbols(os.path.join(self.dir, "none.SchLib")), frozenset())
+        lib = dblib.read_dblib(self.lib)
+        self.assertEqual(dblib.find_symbol_library(lib, "CAP"), self.schlib)
+        self.assertIsNone(dblib.find_symbol_library(lib, "RES"))          # a whole name, not a part of one
+        self.assertIsNone(dblib.find_symbol_library(dict(lib, search_subdirectories=False), "CAP"))
+
+    @unittest.skipUnless(os.name == "nt", "the reader starts Windows PowerShell")
+    def test_run_selects_reads_the_answer(self):
+        import base64
+        import subprocess
+        b = lambda t: base64.b64encode(t.encode("utf-8")).decode()  # noqa: E731
+        out = "\n".join(["TABLE", "ROW", f"{b('PartNr')} s {b('P-1')}", f"{b('Gain')} n {b('0.5')}",
+                         f"{b('Note')} s ", b('Unit') + " s " + b("kΩ"),
+                         "TABLE", "ERROR " + b("no such table"), "TABLE"])
+        done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+        lib = dblib.read_dblib(self.lib)
+        with mock.patch("subprocess.run", return_value=done) as run, \
+                mock.patch.object(dblib, "decimal_separator", return_value=","):
+            first, second, third = dblib.run_selects(lib, ["a", "b", "c"], "P-1")
+        self.assertEqual(first, [{"PartNr": "P-1", "Gain": "0,5", "Note": "", "Unit": "kΩ"}])
+        self.assertIsInstance(second, dblib.DbLibError)
+        self.assertEqual(third, [])
+        env = run.call_args.kwargs["env"]
+        self.assertEqual((env["AMCP_DB_SQL"], env["AMCP_DB_VALUE"], env["AMCP_DB_HAS_VALUE"]), ("a\nb\nc", "P-1", "1"))
+        self.assertTrue(env["AMCP_DB_CONN"].endswith(";Mode=Read"))
+        failed = subprocess.CompletedProcess([], 0, stdout="FAILED " + b("provider is not registered"), stderr="")
+        with mock.patch("subprocess.run", return_value=failed):
+            with self.assertRaisesRegex(dblib.DbLibError, "cannot open the database of Lib.DbLib.*not installed"):
+                dblib.run_selects(lib, ["a"], "P-1")
 
 
 if __name__ == "__main__":

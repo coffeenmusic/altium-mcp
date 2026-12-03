@@ -2642,7 +2642,10 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         part_number (its key), [table], in place of library
                         and symbol: the row gives the symbol, footprints,
                         description and parameters, and the part is linked
-                        to the DbLib as when Altium places it (Excel tables)
+                        to the DbLib as when Altium places it. An Excel
+                        table is read directly; an Access or other database
+                        is asked for the row with a read-only SELECT through
+                        the Windows database provider the DbLib names
       set_parameter     designator, name, value, [part], [visible]
                         (creates the parameter when missing)
       move_text         designator, name ("Designator", "Comment" or a
