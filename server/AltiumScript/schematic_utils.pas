@@ -3936,6 +3936,9 @@ begin
         // the user's preference for manual junctions stays
         if GetFieldFromPipeString(Rec, 3) <> '' then
             Obj.Color := StrToInt(GetFieldFromPipeString(Rec, 3));
+        // A No ERC marker suppresses every violation at its point, whatever
+        // the user's default for new markers (which may list only some kinds)
+        if Kind = 'NOERC' then Obj.SuppressAll := True;
         SchRegister(Doc, Obj);
         Result := True;
     end
