@@ -1791,6 +1791,15 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
       to undo until Altium restarts, so the sandbox closes any group the script
       leaves open, even after an error, and reports it as
       "undo_groups_closed": fix the script when you see it.
+    - Sheet entries: Altium works out an entry's Location from its Side and
+      DistanceFromTop only when the sheet loads. A script that creates an
+      entry (SchObjectFactory or Replicate) or moves one must set Location
+      itself: the sheet symbol's Location is its top left corner, and the
+      distance runs down from it on the left and right sides. Otherwise the
+      saved file is right, but until the sheet is reloaded (reload_document)
+      the compile connects the entry where it was: a Replicate copy at the
+      entry it was copied from, which merges nets. edit_schematic's
+      edit_sheet_entry sets it for you.
     - Never register objects into a library document and never write to shared
       or network library paths. Verify the target document kind first
       (ObjectID 32 = schematic, 33 = symbol library).
