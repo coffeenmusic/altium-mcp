@@ -2662,7 +2662,8 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         preference for manual junctions, dark red as
                         Altium ships; '#000080' is the navy of
                         automatic junctions]
-      add_no_erc        x, y
+      add_no_erc        x, y (the marker suppresses every violation at
+                        that point)
       add_port          x, y (its left end, or bottom end when vertical),
                         name, [io_type: unspecified, output, input,
                         bidirectional], [style: right (default), left,
