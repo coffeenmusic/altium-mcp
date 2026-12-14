@@ -411,8 +411,8 @@ def replace_report(detail: dict, unit: str = "mil") -> dict:
     pin_spacing, the distance between each two pins before and after, which
     rotation and mirroring do not change, so it is right in a dry run of a
     mirrored part too; and overlapping_texts, the pairs of shown texts whose
-    boxes overlap after a real run (the new item's comment over one of its
-    shown parameters, say).
+    boxes overlap (the new item's comment over one of its shown parameters,
+    say); not for a mirrored part in a dry run, which is not mirrored yet.
     """
     scale = COORD_PER[unit]
 
@@ -420,6 +420,8 @@ def replace_report(detail: dict, unit: str = "mil") -> dict:
         return round(v / scale, 3)
 
     out = {k: v for k, v in detail.items() if k not in ("pins", "wires_moved", "wires_not_moved", "shown_texts")}
+    if "new_footprints" in out:
+        out["new_footprints"] = [f for f in str(out["new_footprints"]).split(",") if f]
     pins = detail.get("pins") or []
     final = detail.get("positions_final", True)
     # A mirrored part in a dry run is not mirrored yet: its pin positions and
@@ -466,7 +468,19 @@ def replace_report(detail: dict, unit: str = "mil") -> dict:
                         f"part and, if the project has variants, this part's variant entries after the update")
     if warnings:
         out["warnings"] = warnings
-    if not detail.get("dry_run"):
+    if final:
         out["overlapping_texts"] = [[a["name"], b["name"]] for i, a in enumerate(texts) for b in texts[i + 1:]
                                     if _boxes_overlap(a, b)]
     return out
+
+
+def wire_vertex_report(detail: dict, unit: str = "mil") -> dict:
+    """A move_wire_vertex detail from the bridge (only sent when a segment now
+    runs at a slant), in `unit`, with the warning."""
+    scale = COORD_PER[unit]
+    at = [round(detail["x"] / scale, 3), round(detail["y"] / scale, 3)]
+    to = [round(detail["to_x"] / scale, 3), round(detail["to_y"] / scale, 3)]
+    return {"op": "move_wire_vertex", "from": at, "to": to,
+            "warning": "a segment at the moved vertex now runs at a slant: the vertex was a corner or end "
+                       "whose neighbouring vertex is not in line with the new place. To shorten a wire to "
+                       "its corner, move the end onto the corner's line, or delete the segment"}

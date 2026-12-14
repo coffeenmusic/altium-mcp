@@ -2653,9 +2653,12 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         part as Altium's Replace Component does: the new
                         part keeps the old one's unique ID (its link to
                         the board and to variants), designator, place,
-                        rotation, mirroring and the place and visibility
-                        of its designator and comment; its parameters,
-                        comment text and footprints are the item's own.
+                        rotation and mirroring; its designator, comment,
+                        and the parameters the old part had under the
+                        same names, take the old texts' place, direction,
+                        justification and visibility. The parameters'
+                        values, the comment text and the footprints are
+                        the item's own.
                         Pins are matched by number; different pin numbers,
                         or (on an unmirrored part) a pin that would point
                         another way, are refused before anything changes.
@@ -2669,11 +2672,17 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         other pins follow them when the wire ends there
                         and runs in the direction of the move; the others
                         are listed in wires_not_moved, with a warning.
-                        Reported in "details": old and new item, footprint
-                        and comment, the unique ID old/new/kept, each pin's
-                        connection point before and after, pin_spacing,
-                        the wires moved and not moved, the shown texts, and overlapping_texts (a
-                        comment over a shown parameter, say). dry_run
+                        Reported in "details": old and new item, old and
+                        new comment, old_footprint and new_footprint (the
+                        current footprint model of each part as Altium
+                        reports it; an item with several footprint models
+                        lists them all in new_footprints, and which one the
+                        board keeps is decided by Design > Update PCB, so
+                        check it there), the unique ID old/new/kept,
+                        each pin's connection point before and after,
+                        pin_spacing, the wires moved and not moved, the
+                        shown texts, and overlapping_texts (a comment over
+                        a shown parameter, say). dry_run
                         loads the item and reports without changing the
                         sheet; for a mirrored part only pin_spacing is
                         exact then (positions_final is false). Single-part
@@ -2735,7 +2744,10 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         and power ports at x, y, and ports with an end
                         there, move with it; also to trim a wire. Refused
                         when a wire passes through x, y mid-segment (a T
-                        connection)
+                        connection). A segment that runs at a slant after
+                        the move (the vertex was a corner or end whose
+                        neighbour is not in line with the new place) is
+                        reported in "details" with a warning
       move_net_label    x, y (the label's location), [text], [to_x, to_y],
                         [orientation], [justification],
                         [snap_to_wire_end] (true, or a search radius in
@@ -2849,7 +2861,8 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
     if result.get("errors"):
         result["success"] = False
     if result.get("details"):
-        result["details"] = [sch_edit.replace_report(d, unit) if d.get("op") == "replace_component" else d
+        reports = {"replace_component": sch_edit.replace_report, "move_wire_vertex": sch_edit.wire_vertex_report}
+        result["details"] = [reports[d["op"]](d, unit) if d.get("op") in reports else d
                              for d in result["details"]]
     if snapshot:
         result["snapshot"] = snapshot

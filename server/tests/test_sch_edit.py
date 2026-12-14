@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from sch_edit import (OpError, encode_operations, find_pin, pin_designators, replace_report,  # noqa: E402
-                      resolve_pins)
+                      resolve_pins, wire_vertex_report)
 
 
 def one(op, unit="mil"):
@@ -251,6 +251,11 @@ class ReplaceComponentTest(unittest.TestCase):
              "top": 350}],
     }
 
+    def test_footprint_models_listed(self):
+        r = replace_report(dict(self.DETAIL, new_footprint="FP-LD", new_footprints="FP-LD,FP-MD"))
+        self.assertEqual(r["new_footprints"], ["FP-LD", "FP-MD"])
+        self.assertEqual(replace_report(dict(self.DETAIL, new_footprints=""))["new_footprints"], [])
+
     def test_report_in_mil(self):
         r = replace_report(self.DETAIL)
         self.assertEqual(r["pins"][1]["old"], [1100.0, 100.0])
@@ -265,8 +270,9 @@ class ReplaceComponentTest(unittest.TestCase):
         r = replace_report(self.DETAIL)
         self.assertEqual(r["overlapping_texts"], [["Comment", "Value"]])
         self.assertEqual(r["shown_texts"][1], {"name": "Comment", "text": "X_PART", "box": [0.0, 0.02, 0.09, 0.03]})
-        # Not judged in a dry run: the texts of the loaded item are not placed yet
-        self.assertNotIn("overlapping_texts", replace_report(dict(self.DETAIL, dry_run=True)))
+        # A dry run shows the texts posed as a real run would, unless the part is mirrored
+        self.assertEqual(replace_report(dict(self.DETAIL, dry_run=True))["overlapping_texts"], [["Comment", "Value"]])
+        self.assertNotIn("overlapping_texts", replace_report(dict(self.DETAIL, dry_run=True, positions_final=False)))
 
     def test_unmoved_wire_is_a_warning(self):
         d = dict(self.DETAIL, wires_moved=[], wires_not_moved=[
@@ -299,6 +305,15 @@ class ReplaceComponentTest(unittest.TestCase):
         r = replace_report(dict(self.DETAIL, mirrored_as_before=False, pins_pointing_another_way="1 2"))
         self.assertEqual(len(r["warnings"]), 2)
         self.assertIn("pins 1 2 point another way", r["warnings"][0])
+
+
+class WireVertexReportTest(unittest.TestCase):
+    def test_slanted_segment_is_reported(self):
+        r = wire_vertex_report({"op": "move_wire_vertex", "x": 149000000, "y": 89000000,
+                                "to_x": 145000000, "to_y": 89000000, "slanted": True})
+        self.assertEqual(r["from"], [14900.0, 8900.0])
+        self.assertEqual(r["to"], [14500.0, 8900.0])
+        self.assertIn("slant", r["warning"])
 
 
 if __name__ == "__main__":

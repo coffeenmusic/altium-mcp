@@ -3620,9 +3620,10 @@ var
     Obj      : ISch_GraphicalObject;
     Hits, VertexNos : TList;
     Riders   : TInterfaceList;
-    X, Y, TX, TY, Tol, k, i : Integer;
-    Through  : Boolean;
+    X, Y, TX, TY, Tol, k, i, n : Integer;
+    Through, Slanted : Boolean;
     P        : TLocation;
+    Note     : TStringList;
 begin
     Result := False;
     X := SchField(Rec, 1, 0);
@@ -3679,6 +3680,7 @@ begin
             Obj := Iterator.NextSchObject;
         end;
         Doc.SchIterator_Destroy(Iterator);
+        Slanted := False;
         for i := 0 to Hits.Count - 1 do
         begin
             Wire := Hits[i];
@@ -3688,6 +3690,28 @@ begin
             P.Y := TY;
             Wire.Vertex[VertexNos[i]] := P;
             SchEndModify(Wire);
+            // A neighbouring vertex neither level with nor above the new
+            // place: that segment now runs at a slant
+            k := VertexNos[i];
+            for n := k - 1 to k + 1 do
+                if (n <> k) and (n >= 1) and (n <= Wire.VerticesCount) then
+                    if (Abs(Wire.Vertex[n].X - TX) > Tol) and (Abs(Wire.Vertex[n].Y - TY) > Tol) then
+                        Slanted := True;
+        end;
+        if Slanted and (SchEditDetails <> nil) then
+        begin
+            Note := TStringList.Create;
+            try
+                AddJSONProperty(Note, 'op', 'move_wire_vertex');
+                AddJSONInteger(Note, 'x', X);
+                AddJSONInteger(Note, 'y', Y);
+                AddJSONInteger(Note, 'to_x', TX);
+                AddJSONInteger(Note, 'to_y', TY);
+                AddJSONBoolean(Note, 'slanted', True);
+                SchEditDetails.Add(BuildJSONObject(Note, 1));
+            finally
+                Note.Free;
+            end;
         end;
         // By the offset, not to the point: a port may meet the vertex with
         // its far end
@@ -3868,6 +3892,28 @@ begin
     Comp.SchIterator_Destroy(Iter);
 end;
 
+// The model names of all of Comp's footprints, comma separated
+function FootprintNames(Comp: ISch_Component): String;
+var
+    Iter : ISch_Iterator;
+    Impl : ISch_Implementation;
+begin
+    Result := '';
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eImplementation));
+    Impl := Iter.FirstSchObject;
+    while Impl <> nil do
+    begin
+        if SameText(Impl.ModelType, 'PCBLIB') then
+        begin
+            if Result <> '' then Result := Result + ',';
+            Result := Result + Impl.ModelName;
+        end;
+        Impl := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
 // Adds Obj to Items as {name, text, left, bottom, right, top} when it is shown
 procedure AddVisibleText(Items: TStringList; Obj: ISch_GraphicalObject; Name: String);
 var
@@ -3906,6 +3952,72 @@ begin
     begin
         // The comment is a parameter too: listed once, above
         if UpperCase(Param.Name) <> 'COMMENT' then AddVisibleText(Items, Param, Param.Name);
+        Param := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// Notes the pose of Obj in Poses as 'NAME=x|y|orientation|justification|hidden'
+procedure NoteTextPose(Poses: TStringList; Name: String; Obj: ISch_GraphicalObject);
+var
+    Hidden : String;
+begin
+    if Obj = nil then Exit;
+    if Obj.IsHidden then Hidden := '1' else Hidden := '0';
+    Poses.Add(UpperCase(Name) + '=' + IntToStr(Obj.Location.X) + '|' + IntToStr(Obj.Location.Y) + '|' +
+              IntToStr(Obj.Orientation) + '|' + IntToStr(Obj.Justification) + '|' + Hidden);
+end;
+
+// The poses of Comp's designator and parameters (the comment among them)
+procedure NoteTextPoses(Poses: TStringList; Comp: ISch_Component);
+var
+    Iter  : ISch_Iterator;
+    Param : ISch_Parameter;
+begin
+    NoteTextPose(Poses, 'Designator', Comp.Designator);
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := Iter.FirstSchObject;
+    while Param <> nil do
+    begin
+        NoteTextPose(Poses, Param.Name, Param);
+        Param := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// Gives Obj the pose noted under Name, moved by DX, DY. Only the pose: the
+// text stays the new item's. Nothing when no pose is noted under Name.
+procedure ApplyNotedPose(Poses: TStringList; Name: String; Obj: ISch_GraphicalObject; DX, DY: Integer);
+var
+    i   : Integer;
+    Rec : String;
+begin
+    if Obj = nil then Exit;
+    i := Poses.IndexOfName(UpperCase(Name));
+    if i < 0 then Exit;
+    Rec := Poses.ValueFromIndex[i];
+    Obj.Autoposition := False;
+    Obj.Orientation := StrToInt(GetFieldFromPipeString(Rec, 2));
+    Obj.Justification := StrToInt(GetFieldFromPipeString(Rec, 3));
+    Obj.MoveToXY(StrToInt(GetFieldFromPipeString(Rec, 0)) + DX, StrToInt(GetFieldFromPipeString(Rec, 1)) + DY);
+    Obj.IsHidden := GetFieldFromPipeString(Rec, 4) = '1';
+end;
+
+// The designator, comment and parameters of Comp take the poses the old
+// part's texts of the same names had
+procedure ApplyTextPoses(Poses: TStringList; Comp: ISch_Component; DX, DY: Integer);
+var
+    Iter  : ISch_Iterator;
+    Param : ISch_Parameter;
+begin
+    ApplyNotedPose(Poses, 'Designator', Comp.Designator, DX, DY);
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := Iter.FirstSchObject;
+    while Param <> nil do
+    begin
+        ApplyNotedPose(Poses, Param.Name, Param, DX, DY);
         Param := Iter.NextSchObject;
     end;
     Comp.SchIterator_Destroy(Iter);
@@ -4047,8 +4159,9 @@ end;
 // the replacement script that kept the parts' unique IDs did: the item is
 // loaded before the edit starts (PreloadReplacements); the old part is
 // removed; the new one gets the old one's rotation, place, designator and
-// unique ID before it is registered; then the designator and comment get
-// the old place and visibility. Mirroring and the keep_pin shift of a
+// unique ID before it is registered; then its designator, comment and the
+// parameters the old part had under the same names get the old texts' place,
+// direction, justification and visibility. Mirroring and the keep_pin shift of a
 // mirrored part come after registering: before, mirroring only sets the
 // flag. The parameters, comment text and footprints are the item's own.
 // Pins are matched by number. keep_pin keeps that pin's connection point
@@ -4061,11 +4174,10 @@ end;
 function ReplaceSchComponent(Doc: ISch_Document; Rec: String; var Msg: String): Boolean;
 var
     Old, NewC  : ISch_Component;
-    Ambiguous, Dry, PosFinal, Mirrored, DesHidden, ComHidden : Boolean;
+    Ambiguous, Dry, PosFinal, Mirrored : Boolean;
     Workspace, Item, KeepPin, Pin, Why, UId, NewId, Des, OldRec, NewRec, Turned : String;
     LocX, LocY, Orient, Slot : Integer;
-    DLoc, CLoc : TLocation;
-    OldPins, NewPins, Detail, PinItems, Moved, Unmoved, Texts, Entry, UIdItem : TStringList;
+    OldPins, NewPins, Detail, PinItems, Moved, Unmoved, Texts, Entry, UIdItem, Poses : TStringList;
     i, DX, DY, OX, OY, NX, NY, Tol : Integer;
 begin
     Result := False;
@@ -4105,6 +4217,7 @@ begin
     Texts := TStringList.Create;
     Entry := TStringList.Create;
     UIdItem := TStringList.Create;
+    Poses := TStringList.Create;
     try
         if HasSeveralParts(Old) or HasSeveralParts(NewC) then
         begin
@@ -4143,17 +4256,13 @@ begin
         LocY := Old.Location.Y;
         Orient := Old.Orientation;
         Mirrored := Old.IsMirrored;
-        DLoc := Old.Designator.Location;
-        DesHidden := Old.Designator.IsHidden;
-        CLoc := Old.Comment.Location;
-        ComHidden := Old.Comment.IsHidden;
+        NoteTextPoses(Poses, Old);
         AddJSONProperty(Detail, 'op', 'replace_component');
         AddJSONProperty(Detail, 'designator', Des);
         AddJSONProperty(Detail, 'workspace', Workspace);
         AddJSONProperty(Detail, 'old_item', Old.DesignItemId);
         AddJSONProperty(Detail, 'new_item', NewC.DesignItemId);
         AddJSONProperty(Detail, 'old_footprint', CurrentFootprint(Old));
-        AddJSONProperty(Detail, 'new_footprint', CurrentFootprint(NewC));
         AddJSONProperty(Detail, 'old_comment', Old.Comment.Text);
         AddJSONProperty(Detail, 'new_comment', NewC.Comment.Text);
         AddJSONInteger(Detail, 'orientation', Orient);
@@ -4224,14 +4333,7 @@ begin
                     end;
                 end;
             end;
-            DLoc.X := DLoc.X + DX;
-            DLoc.Y := DLoc.Y + DY;
-            CLoc.X := CLoc.X + DX;
-            CLoc.Y := CLoc.Y + DY;
-            NewC.Designator.Location := DLoc;
-            NewC.Designator.IsHidden := DesHidden;
-            NewC.Comment.Location := CLoc;
-            NewC.Comment.IsHidden := ComHidden;
+            ApplyTextPoses(Poses, NewC, DX, DY);
             SchEndModify(NewC);
             NewId := NewC.UniqueId;
             AddJSONProperty(UIdItem, 'old', UId);
@@ -4240,6 +4342,10 @@ begin
             Detail.Add('"unique_id": ' + BuildJSONObject(UIdItem, 1));
             AddJSONBoolean(Detail, 'mirrored_as_before', NewC.IsMirrored = Mirrored);
         end;
+
+        // A dry run shows the texts where a real run puts them (an unmirrored
+        // part's pose is final already; the part is not on the sheet)
+        if Dry and PosFinal then ApplyTextPoses(Poses, NewC, DX, DY);
 
         // A mirrored part is checked once placed: reported, not undone
         Turned := '';
@@ -4287,6 +4393,9 @@ begin
         Detail.Add(BuildJSONArray(PinItems, 'pins', 1));
         Detail.Add(BuildJSONArray(Moved, 'wires_moved', 1));
         Detail.Add(BuildJSONArray(Unmoved, 'wires_not_moved', 1));
+        // Read last: on a real run, from the part as placed
+        AddJSONProperty(Detail, 'new_footprint', CurrentFootprint(NewC));
+        AddJSONProperty(Detail, 'new_footprints', FootprintNames(NewC));
         AddVisibleTexts(Texts, NewC);
         Detail.Add(BuildJSONArray(Texts, 'shown_texts', 1));
         SchEditDetails.Add(BuildJSONObject(Detail, 1));
@@ -4301,6 +4410,7 @@ begin
         Texts.Free;
         Entry.Free;
         UIdItem.Free;
+        Poses.Free;
     end;
 end;
 
