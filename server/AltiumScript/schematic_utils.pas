@@ -1,3 +1,14 @@
+var
+    // What edit_schematic operations report beyond success: one JSON object
+    // per operation that has more to say (replace_component). Set only
+    // while EditSchematic runs
+    SchEditDetails : TStringList;
+    // The parts replace_component loads before an edit starts (see
+    // PreloadReplacements), and which REPLACE record is next
+    SchReplaceLoaded : TInterfaceList;
+    SchReplaceSlots : TStringList;
+    SchReplaceNext : Integer;
+
 // Helper function to convert string to pin electrical type
 function StrToPinElectricalType(ElecType: String): TPinElectrical;
 begin
@@ -3609,9 +3620,10 @@ var
     Obj      : ISch_GraphicalObject;
     Hits, VertexNos : TList;
     Riders   : TInterfaceList;
-    X, Y, TX, TY, Tol, k, i : Integer;
-    Through  : Boolean;
+    X, Y, TX, TY, Tol, k, i, n : Integer;
+    Through, Slanted : Boolean;
     P        : TLocation;
+    Note     : TStringList;
 begin
     Result := False;
     X := SchField(Rec, 1, 0);
@@ -3668,6 +3680,7 @@ begin
             Obj := Iterator.NextSchObject;
         end;
         Doc.SchIterator_Destroy(Iterator);
+        Slanted := False;
         for i := 0 to Hits.Count - 1 do
         begin
             Wire := Hits[i];
@@ -3677,6 +3690,28 @@ begin
             P.Y := TY;
             Wire.Vertex[VertexNos[i]] := P;
             SchEndModify(Wire);
+            // A neighbouring vertex neither level with nor above the new
+            // place: that segment now runs at a slant
+            k := VertexNos[i];
+            for n := k - 1 to k + 1 do
+                if (n <> k) and (n >= 1) and (n <= Wire.VerticesCount) then
+                    if (Abs(Wire.Vertex[n].X - TX) > Tol) and (Abs(Wire.Vertex[n].Y - TY) > Tol) then
+                        Slanted := True;
+        end;
+        if Slanted and (SchEditDetails <> nil) then
+        begin
+            Note := TStringList.Create;
+            try
+                AddJSONProperty(Note, 'op', 'move_wire_vertex');
+                AddJSONInteger(Note, 'x', X);
+                AddJSONInteger(Note, 'y', Y);
+                AddJSONInteger(Note, 'to_x', TX);
+                AddJSONInteger(Note, 'to_y', TY);
+                AddJSONBoolean(Note, 'slanted', True);
+                SchEditDetails.Add(BuildJSONObject(Note, 1));
+            finally
+                Note.Free;
+            end;
         end;
         // By the offset, not to the point: a port may meet the vertex with
         // its far end
@@ -3789,6 +3824,596 @@ begin
 end;
 
 // One edit record; Msg says why it failed
+// The pins of a single-part Comp in the display mode it shows, as
+// 'pin=x|y|orientation|name' in List: x, y is the connection point (hot end)
+// in internal units, orientation the pin's direction on the sheet. False when
+// a pin number appears twice, so pins cannot be matched by number. No part
+// filter: a part loaded from a library and not yet placed may not say which
+// part it shows.
+function CollectPinHots(Comp: ISch_Component; List: TStringList): Boolean;
+var
+    Iter : ISch_Iterator;
+    Pin  : ISch_Pin;
+    HotX, HotY : Integer;
+begin
+    Result := True;
+    List.Clear;
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(ePin));
+    Pin := Iter.FirstSchObject;
+    while Pin <> nil do
+    begin
+        if Pin.OwnerPartDisplayMode = Comp.DisplayMode then
+        begin
+            if List.IndexOfName(Pin.Designator) >= 0 then Result := False;
+            GetPinHotEnd(Pin, HotX, HotY);
+            List.Add(Pin.Designator + '=' + IntToStr(HotX) + '|' + IntToStr(HotY) + '|' +
+                     IntToStr(Pin.Orientation) + '|' + Pin.Name);
+        end;
+        Pin := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// Whether Comp has pins on a part other than the first: a multi-part part
+function HasSeveralParts(Comp: ISch_Component): Boolean;
+var
+    Iter : ISch_Iterator;
+    Pin  : ISch_Pin;
+begin
+    Result := False;
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(ePin));
+    Pin := Iter.FirstSchObject;
+    while Pin <> nil do
+    begin
+        if Pin.OwnerPartId > 1 then Result := True;
+        Pin := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// The model name of Comp's current footprint ('' when it has none)
+function CurrentFootprint(Comp: ISch_Component): String;
+var
+    Iter : ISch_Iterator;
+    Impl : ISch_Implementation;
+begin
+    Result := '';
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eImplementation));
+    Impl := Iter.FirstSchObject;
+    while Impl <> nil do
+    begin
+        if SameText(Impl.ModelType, 'PCBLIB') and ((Result = '') or Impl.IsCurrent) then
+            Result := Impl.ModelName;
+        Impl := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// The model names of all of Comp's footprints, comma separated
+function FootprintNames(Comp: ISch_Component): String;
+var
+    Iter : ISch_Iterator;
+    Impl : ISch_Implementation;
+begin
+    Result := '';
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eImplementation));
+    Impl := Iter.FirstSchObject;
+    while Impl <> nil do
+    begin
+        if SameText(Impl.ModelType, 'PCBLIB') then
+        begin
+            if Result <> '' then Result := Result + ',';
+            Result := Result + Impl.ModelName;
+        end;
+        Impl := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// Adds Obj to Items as {name, text, left, bottom, right, top} when it is shown
+procedure AddVisibleText(Items: TStringList; Obj: ISch_GraphicalObject; Name: String);
+var
+    Item : TStringList;
+    Rect : IDispatch;
+begin
+    if Obj = nil then Exit;
+    if Obj.IsHidden then Exit;
+    Rect := Obj.BoundingRectangle;
+    Item := TStringList.Create;
+    try
+        AddJSONProperty(Item, 'name', Name);
+        AddJSONProperty(Item, 'text', Obj.Text);
+        AddJSONInteger(Item, 'left', Rect.Left);
+        AddJSONInteger(Item, 'bottom', Rect.Bottom);
+        AddJSONInteger(Item, 'right', Rect.Right);
+        AddJSONInteger(Item, 'top', Rect.Top);
+        Items.Add(BuildJSONObject(Item, 2));
+    finally
+        Item.Free;
+    end;
+end;
+
+// The designator, comment and parameters of Comp that are shown
+procedure AddVisibleTexts(Items: TStringList; Comp: ISch_Component);
+var
+    Iter  : ISch_Iterator;
+    Param : ISch_Parameter;
+begin
+    AddVisibleText(Items, Comp.Designator, 'Designator');
+    AddVisibleText(Items, Comp.Comment, 'Comment');
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := Iter.FirstSchObject;
+    while Param <> nil do
+    begin
+        // The comment is a parameter too: listed once, above
+        if UpperCase(Param.Name) <> 'COMMENT' then AddVisibleText(Items, Param, Param.Name);
+        Param := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// Notes the pose of Obj in Poses as 'NAME=x|y|orientation|justification|hidden'
+procedure NoteTextPose(Poses: TStringList; Name: String; Obj: ISch_GraphicalObject);
+var
+    Hidden : String;
+begin
+    if Obj = nil then Exit;
+    if Obj.IsHidden then Hidden := '1' else Hidden := '0';
+    Poses.Add(UpperCase(Name) + '=' + IntToStr(Obj.Location.X) + '|' + IntToStr(Obj.Location.Y) + '|' +
+              IntToStr(Obj.Orientation) + '|' + IntToStr(Obj.Justification) + '|' + Hidden);
+end;
+
+// The poses of Comp's designator and parameters (the comment among them)
+procedure NoteTextPoses(Poses: TStringList; Comp: ISch_Component);
+var
+    Iter  : ISch_Iterator;
+    Param : ISch_Parameter;
+begin
+    NoteTextPose(Poses, 'Designator', Comp.Designator);
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := Iter.FirstSchObject;
+    while Param <> nil do
+    begin
+        NoteTextPose(Poses, Param.Name, Param);
+        Param := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+// Gives Obj the pose noted under Name, moved by DX, DY. Only the pose: the
+// text stays the new item's. Nothing when no pose is noted under Name.
+procedure ApplyNotedPose(Poses: TStringList; Name: String; Obj: ISch_GraphicalObject; DX, DY: Integer);
+var
+    i   : Integer;
+    Rec : String;
+begin
+    if Obj = nil then Exit;
+    i := Poses.IndexOfName(UpperCase(Name));
+    if i < 0 then Exit;
+    Rec := Poses.ValueFromIndex[i];
+    Obj.Autoposition := False;
+    Obj.Orientation := StrToInt(GetFieldFromPipeString(Rec, 2));
+    Obj.Justification := StrToInt(GetFieldFromPipeString(Rec, 3));
+    Obj.MoveToXY(StrToInt(GetFieldFromPipeString(Rec, 0)) + DX, StrToInt(GetFieldFromPipeString(Rec, 1)) + DY);
+    Obj.IsHidden := GetFieldFromPipeString(Rec, 4) = '1';
+end;
+
+// The designator, comment and parameters of Comp take the poses the old
+// part's texts of the same names had
+procedure ApplyTextPoses(Poses: TStringList; Comp: ISch_Component; DX, DY: Integer);
+var
+    Iter  : ISch_Iterator;
+    Param : ISch_Parameter;
+begin
+    ApplyNotedPose(Poses, 'Designator', Comp.Designator, DX, DY);
+    Iter := Comp.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := Iter.FirstSchObject;
+    while Param <> nil do
+    begin
+        ApplyNotedPose(Poses, Param.Name, Param, DX, DY);
+        Param := Iter.NextSchObject;
+    end;
+    Comp.SchIterator_Destroy(Iter);
+end;
+
+function SignOf(V: Integer): Integer;
+begin
+    if V > 0 then Result := 1
+    else if V < 0 then Result := -1
+    else Result := 0;
+end;
+
+// Whether the wires ending at (X, Y) can follow a pin to (TX, TY): each wire
+// with a vertex there must end there, and its last segment must run in the
+// direction of the move and keep a length, so the move only stretches or
+// shortens it. Why says what is not so.
+function WireEndMovable(Doc: ISch_Document; X, Y, TX, TY: Integer; var Why: String): Boolean;
+var
+    Iterator : ISch_Iterator;
+    Wire     : ISch_Wire;
+    k, NX, NY, Tol, Count : Integer;
+begin
+    Why := '';
+    Count := 0;
+    Tol := MilsToCoord(1);
+    Iterator := Doc.SchIterator_Create;
+    Iterator.AddFilter_ObjectSet(MkSet(eWire));
+    Wire := Iterator.FirstSchObject;
+    while Wire <> nil do
+    begin
+        for k := 1 to Wire.VerticesCount do
+        begin
+            if (Abs(Wire.Vertex[k].X - X) <= Tol) and (Abs(Wire.Vertex[k].Y - Y) <= Tol) then
+            begin
+                Count := Count + 1;
+                if (k > 1) and (k < Wire.VerticesCount) then
+                    Why := 'a wire has a corner at the pin'
+                else
+                begin
+                    if k = 1 then
+                    begin
+                        NX := Wire.Vertex[2].X;
+                        NY := Wire.Vertex[2].Y;
+                    end
+                    else
+                    begin
+                        NX := Wire.Vertex[k - 1].X;
+                        NY := Wire.Vertex[k - 1].Y;
+                    end;
+                    if (Abs(NX - X) <= Tol) and (Abs(TX - X) <= Tol) then
+                    begin
+                        if (SignOf(Y - NY) <> SignOf(TY - NY)) or (Abs(TY - NY) <= Tol) then
+                            Why := 'the wire is too short for the move';
+                    end
+                    else if (Abs(NY - Y) <= Tol) and (Abs(TY - Y) <= Tol) then
+                    begin
+                        if (SignOf(X - NX) <> SignOf(TX - NX)) or (Abs(TX - NX) <= Tol) then
+                            Why := 'the wire is too short for the move';
+                    end
+                    else
+                        Why := 'the wire does not run in the direction of the move';
+                end;
+            end;
+        end;
+        Wire := Iterator.NextSchObject;
+    end;
+    Doc.SchIterator_Destroy(Iterator);
+    if Count = 0 then Why := 'no wire ends at the pin';
+    Result := Why = '';
+end;
+
+// One pin of a replace_component report
+function ReplacePinJSON(Pin: String; OldRec: String; NewRec: String): String;
+var
+    Item : TStringList;
+begin
+    Item := TStringList.Create;
+    try
+        AddJSONProperty(Item, 'pin', Pin);
+        AddJSONProperty(Item, 'name', GetFieldFromPipeString(OldRec, 3));
+        AddJSONProperty(Item, 'new_name', GetFieldFromPipeString(NewRec, 3));
+        AddJSONInteger(Item, 'old_x', StrToInt(GetFieldFromPipeString(OldRec, 0)));
+        AddJSONInteger(Item, 'old_y', StrToInt(GetFieldFromPipeString(OldRec, 1)));
+        AddJSONInteger(Item, 'new_x', StrToInt(GetFieldFromPipeString(NewRec, 0)));
+        AddJSONInteger(Item, 'new_y', StrToInt(GetFieldFromPipeString(NewRec, 1)));
+        AddJSONInteger(Item, 'old_direction', StrToInt(GetFieldFromPipeString(OldRec, 2)));
+        AddJSONInteger(Item, 'new_direction', StrToInt(GetFieldFromPipeString(NewRec, 2)));
+        Result := BuildJSONObject(Item, 2);
+    finally
+        Item.Free;
+    end;
+end;
+
+// The workspace library a REPLACE record loads from: its own, or else the
+// old part's library name ('' when the part is not on the sheet)
+function ReplaceWorkspace(Doc: ISch_Document; Rec: String): String;
+var
+    Old       : ISch_Component;
+    Ambiguous : Boolean;
+begin
+    Result := GetFieldFromPipeString(Rec, 3);
+    if Result <> '' then Exit;
+    Old := FindSchComponent(Doc, GetFieldFromPipeString(Rec, 1),
+                            StrToInt(GetFieldFromPipeString(Rec, 2)), Ambiguous);
+    if Old <> nil then Result := Old.SourceLibraryName;
+end;
+
+// Loads the items of the REPLACE records in Spec before the edit starts,
+// as the replacement script that kept the parts' unique IDs did: one entry
+// per REPLACE record in SchReplaceSlots, the index of its part in
+// SchReplaceLoaded or -1 when it could not be loaded
+procedure PreloadReplacements(Doc: ISch_Document; Spec: TStringList);
+var
+    i    : Integer;
+    NewC : ISch_Component;
+begin
+    for i := 0 to Spec.Count - 1 do
+    begin
+        if GetFieldFromPipeString(Spec[i], 0) <> 'REPLACE' then Continue;
+        NewC := nil;
+        try
+            // 4: the library is named by its workspace (vault) name
+            NewC := SchServer.LoadComponent(4, ReplaceWorkspace(Doc, Spec[i]), GetFieldFromPipeString(Spec[i], 4));
+        except
+            NewC := nil;
+        end;
+        if NewC = nil then
+            SchReplaceSlots.Add('-1')
+        else
+        begin
+            SchReplaceLoaded.Add(NewC);
+            SchReplaceSlots.Add(IntToStr(SchReplaceLoaded.Count - 1));
+        end;
+    end;
+end;
+
+// REPLACE|designator|part|workspace|item|keep_pin|dry_run
+// Replaces a placed part by an item of a workspace library, step by step as
+// the replacement script that kept the parts' unique IDs did: the item is
+// loaded before the edit starts (PreloadReplacements); the old part is
+// removed; the new one gets the old one's rotation, place, designator and
+// unique ID before it is registered; then its designator, comment and the
+// parameters the old part had under the same names get the old texts' place,
+// direction, justification and visibility. Mirroring and the keep_pin shift of a
+// mirrored part come after registering: before, mirroring only sets the
+// flag. The parameters, comment text and footprints are the item's own.
+// Pins are matched by number. keep_pin keeps that pin's connection point
+// where it was; wire ends at the other pins follow them when the wire runs
+// in the direction of the move. A unique ID Altium does not keep is
+// reported, not refused: a board update links the part by its designator.
+// Old pins, new pins, moved and unmoved wire ends, footprints, the unique
+// IDs and the shown texts go to SchEditDetails. dry_run changes nothing; a
+// mirrored part's new positions are then unmirrored.
+function ReplaceSchComponent(Doc: ISch_Document; Rec: String; var Msg: String): Boolean;
+var
+    Old, NewC  : ISch_Component;
+    Ambiguous, Dry, PosFinal, Mirrored : Boolean;
+    Workspace, Item, KeepPin, Pin, Why, UId, NewId, Des, OldRec, NewRec, Turned : String;
+    LocX, LocY, Orient, Slot : Integer;
+    OldPins, NewPins, Detail, PinItems, Moved, Unmoved, Texts, Entry, UIdItem, Poses : TStringList;
+    i, DX, DY, OX, OY, NX, NY, Tol : Integer;
+begin
+    Result := False;
+    // The record's place among the call's REPLACE records, whether it runs or not
+    SchReplaceNext := SchReplaceNext + 1;
+    Old := FindSchComponent(Doc, GetFieldFromPipeString(Rec, 1),
+                            StrToInt(GetFieldFromPipeString(Rec, 2)), Ambiguous);
+    if Old = nil then
+    begin
+        Msg := 'no component ' + GetFieldFromPipeString(Rec, 1) + ' on the sheet';
+        Exit;
+    end;
+    if Ambiguous then
+    begin
+        Msg := GetFieldFromPipeString(Rec, 1) + ' has several parts on the sheet; multi-part parts are not replaced';
+        Exit;
+    end;
+    Workspace := ReplaceWorkspace(Doc, Rec);
+    Item := GetFieldFromPipeString(Rec, 4);
+    KeepPin := GetFieldFromPipeString(Rec, 5);
+    Dry := GetFieldFromPipeString(Rec, 6) = '1';
+    NewC := nil;
+    Slot := StrToIntDef(SchReplaceSlots[SchReplaceNext - 1], -1);
+    if Slot >= 0 then NewC := SchReplaceLoaded.Items[Slot];
+    if NewC = nil then
+    begin
+        Msg := 'could not load ' + Item + ' from the workspace library "' + Workspace + '"';
+        Exit;
+    end;
+    Tol := MilsToCoord(1);
+    OldPins := TStringList.Create;
+    NewPins := TStringList.Create;
+    Detail := TStringList.Create;
+    PinItems := TStringList.Create;
+    Moved := TStringList.Create;
+    Unmoved := TStringList.Create;
+    Texts := TStringList.Create;
+    Entry := TStringList.Create;
+    UIdItem := TStringList.Create;
+    Poses := TStringList.Create;
+    try
+        if HasSeveralParts(Old) or HasSeveralParts(NewC) then
+        begin
+            Msg := 'multi-part parts are not replaced';
+            Exit;
+        end;
+        if not CollectPinHots(Old, OldPins) then
+        begin
+            Msg := Old.Designator.Text + ' has a pin number twice; pins cannot be matched by number';
+            Exit;
+        end;
+        if not CollectPinHots(NewC, NewPins) then
+        begin
+            Msg := Item + ' has a pin number twice; pins cannot be matched by number';
+            Exit;
+        end;
+        for i := 0 to OldPins.Count - 1 do
+            if NewPins.IndexOfName(OldPins.Names[i]) < 0 then
+                Msg := Msg + ' ' + OldPins.Names[i];
+        if (Msg <> '') or (OldPins.Count <> NewPins.Count) then
+        begin
+            Msg := 'the pins differ: ' + Old.Designator.Text + ' has ' + IntToStr(OldPins.Count) + ', ' + Item +
+                   ' has ' + IntToStr(NewPins.Count) + '; missing in ' + Item + ':' + Msg + '. Nets would be lost';
+            Exit;
+        end;
+        if (KeepPin <> '') and (OldPins.IndexOfName(KeepPin) < 0) then
+        begin
+            Msg := Old.Designator.Text + ' has no pin ' + KeepPin;
+            Exit;
+        end;
+
+        // Recorded before the old part leaves the sheet
+        Des := Old.Designator.Text;
+        UId := Old.UniqueId;
+        LocX := Old.Location.X;
+        LocY := Old.Location.Y;
+        Orient := Old.Orientation;
+        Mirrored := Old.IsMirrored;
+        NoteTextPoses(Poses, Old);
+        AddJSONProperty(Detail, 'op', 'replace_component');
+        AddJSONProperty(Detail, 'designator', Des);
+        AddJSONProperty(Detail, 'workspace', Workspace);
+        AddJSONProperty(Detail, 'old_item', Old.DesignItemId);
+        AddJSONProperty(Detail, 'new_item', NewC.DesignItemId);
+        AddJSONProperty(Detail, 'old_footprint', CurrentFootprint(Old));
+        AddJSONProperty(Detail, 'old_comment', Old.Comment.Text);
+        AddJSONProperty(Detail, 'new_comment', NewC.Comment.Text);
+        AddJSONInteger(Detail, 'orientation', Orient);
+        AddJSONBoolean(Detail, 'mirrored', Mirrored);
+        AddJSONBoolean(Detail, 'dry_run', Dry);
+        PosFinal := not (Dry and Mirrored);
+        AddJSONBoolean(Detail, 'positions_final', PosFinal);
+
+        // The pose of an unmirrored part, worked out before anything changes:
+        // rotation and place take effect on a part not yet registered
+        NewC.Orientation := Orient;
+        NewC.MoveToXY(LocX, LocY);
+        CollectPinHots(NewC, NewPins);
+        DX := 0;
+        DY := 0;
+        if not Mirrored then
+        begin
+            if KeepPin <> '' then
+            begin
+                OldRec := OldPins.Values[KeepPin];
+                NewRec := NewPins.Values[KeepPin];
+                DX := StrToInt(GetFieldFromPipeString(OldRec, 0)) - StrToInt(GetFieldFromPipeString(NewRec, 0));
+                DY := StrToInt(GetFieldFromPipeString(OldRec, 1)) - StrToInt(GetFieldFromPipeString(NewRec, 1));
+                if (DX <> 0) or (DY <> 0) then
+                begin
+                    NewC.MoveToXY(LocX + DX, LocY + DY);
+                    CollectPinHots(NewC, NewPins);
+                end;
+            end;
+            // Every pin must point the way it did, or wires would meet the body
+            for i := 0 to OldPins.Count - 1 do
+            begin
+                Pin := OldPins.Names[i];
+                if GetFieldFromPipeString(OldPins.Values[Pin], 2) <> GetFieldFromPipeString(NewPins.Values[Pin], 2) then
+                    Msg := Msg + ' ' + Pin;
+            end;
+            if Msg <> '' then
+            begin
+                Msg := 'in ' + Item + ' these pins point another way than in ' + Des + ':' + Msg +
+                       '. Nothing was changed';
+                Exit;
+            end;
+        end;
+        NewC.Designator.Text := Des;
+
+        if not Dry then
+        begin
+            SchRemove(Doc, Old);
+            NewC.UniqueId := UId;
+            SchRegister(Doc, NewC);
+            SchBeginModify(NewC);
+            if Mirrored then
+            begin
+                // Mirror is the editor's X key
+                NewC.Mirror(NewC.Location);
+                if NewC.Orientation <> Orient then NewC.Orientation := Orient;
+                CollectPinHots(NewC, NewPins);
+                if KeepPin <> '' then
+                begin
+                    OldRec := OldPins.Values[KeepPin];
+                    NewRec := NewPins.Values[KeepPin];
+                    DX := StrToInt(GetFieldFromPipeString(OldRec, 0)) - StrToInt(GetFieldFromPipeString(NewRec, 0));
+                    DY := StrToInt(GetFieldFromPipeString(OldRec, 1)) - StrToInt(GetFieldFromPipeString(NewRec, 1));
+                    if (DX <> 0) or (DY <> 0) then
+                    begin
+                        NewC.MoveByXY(DX, DY);
+                        CollectPinHots(NewC, NewPins);
+                    end;
+                end;
+            end;
+            ApplyTextPoses(Poses, NewC, DX, DY);
+            SchEndModify(NewC);
+            NewId := NewC.UniqueId;
+            AddJSONProperty(UIdItem, 'old', UId);
+            AddJSONProperty(UIdItem, 'new', NewId);
+            AddJSONBoolean(UIdItem, 'kept', NewId = UId);
+            Detail.Add('"unique_id": ' + BuildJSONObject(UIdItem, 1));
+            AddJSONBoolean(Detail, 'mirrored_as_before', NewC.IsMirrored = Mirrored);
+        end;
+
+        // A dry run shows the texts where a real run puts them (an unmirrored
+        // part's pose is final already; the part is not on the sheet)
+        if Dry and PosFinal then ApplyTextPoses(Poses, NewC, DX, DY);
+
+        // A mirrored part is checked once placed: reported, not undone
+        Turned := '';
+        if PosFinal then
+            for i := 0 to OldPins.Count - 1 do
+            begin
+                Pin := OldPins.Names[i];
+                if GetFieldFromPipeString(OldPins.Values[Pin], 2) <> GetFieldFromPipeString(NewPins.Values[Pin], 2) then
+                    Turned := Turned + ' ' + Pin;
+            end;
+        AddJSONProperty(Detail, 'pins_pointing_another_way', Trim(Turned));
+
+        // Wire ends follow the pins that moved
+        for i := 0 to OldPins.Count - 1 do
+        begin
+            Pin := OldPins.Names[i];
+            OldRec := OldPins.Values[Pin];
+            NewRec := NewPins.Values[Pin];
+            PinItems.Add(ReplacePinJSON(Pin, OldRec, NewRec));
+            if not PosFinal then Continue;
+            OX := StrToInt(GetFieldFromPipeString(OldRec, 0));
+            OY := StrToInt(GetFieldFromPipeString(OldRec, 1));
+            NX := StrToInt(GetFieldFromPipeString(NewRec, 0));
+            NY := StrToInt(GetFieldFromPipeString(NewRec, 1));
+            if (Abs(NX - OX) <= Tol) and (Abs(NY - OY) <= Tol) then Continue;
+            Entry.Clear;
+            AddJSONProperty(Entry, 'pin', Pin);
+            AddJSONInteger(Entry, 'from_x', OX);
+            AddJSONInteger(Entry, 'from_y', OY);
+            AddJSONInteger(Entry, 'to_x', NX);
+            AddJSONInteger(Entry, 'to_y', NY);
+            Why := '';
+            // MoveWireVertex sets Why only when it refuses
+            if WireEndMovable(Doc, OX, OY, NX, NY, Why) and (not Dry) then
+                MoveWireVertex(Doc, 'WIREVTX|' + IntToStr(OX) + '|' + IntToStr(OY) + '|' +
+                               IntToStr(NX) + '|' + IntToStr(NY), Why);
+            if Why = '' then
+                Moved.Add(BuildJSONObject(Entry, 2))
+            else
+            begin
+                AddJSONProperty(Entry, 'reason', Why);
+                Unmoved.Add(BuildJSONObject(Entry, 2));
+            end;
+        end;
+        Detail.Add(BuildJSONArray(PinItems, 'pins', 1));
+        Detail.Add(BuildJSONArray(Moved, 'wires_moved', 1));
+        Detail.Add(BuildJSONArray(Unmoved, 'wires_not_moved', 1));
+        // Read last: on a real run, from the part as placed
+        AddJSONProperty(Detail, 'new_footprint', CurrentFootprint(NewC));
+        AddJSONProperty(Detail, 'new_footprints', FootprintNames(NewC));
+        AddVisibleTexts(Texts, NewC);
+        Detail.Add(BuildJSONArray(Texts, 'shown_texts', 1));
+        SchEditDetails.Add(BuildJSONObject(Detail, 1));
+        Result := True;
+    finally
+        OldPins.Free;
+        NewPins.Free;
+        Detail.Free;
+        PinItems.Free;
+        Moved.Free;
+        Unmoved.Free;
+        Texts.Free;
+        Entry.Free;
+        UIdItem.Free;
+        Poses.Free;
+    end;
+end;
+
 function ApplySchEdit(Doc: ISch_Document; Rec: String; var Msg: String): Boolean;
 var
     Kind       : String;
@@ -3954,6 +4579,8 @@ begin
     end
     else if Kind = 'PLACE' then
         Result := PlaceSchComponent(Doc, Rec, Msg)
+    else if Kind = 'REPLACE' then
+        Result := ReplaceSchComponent(Doc, Rec, Msg)
     else if Kind = 'SHEETSYM' then
         Result := EditSheetSymbol(Doc, Rec, Msg)
     else if Kind = 'SHEETENTRY' then
@@ -4058,7 +4685,7 @@ var
     Spec, Errors, Props : TStringList;
     i, Applied : Integer;
     Msg       : String;
-    Ok        : Boolean;
+    Ok, Changes : Boolean;
 begin
     if not FileExists(SpecPath) then
     begin
@@ -4086,9 +4713,21 @@ begin
     Spec := TStringList.Create;
     Errors := TStringList.Create;
     Props := TStringList.Create;
+    SchEditDetails := TStringList.Create;
+    SchReplaceLoaded := TInterfaceList.Create;
+    SchReplaceSlots := TStringList.Create;
+    SchReplaceNext := 0;
     try
         Spec.LoadFromFile(SpecPath);
         Applied := 0;
+        // Only dry runs (REPLACE|...|1) leave the sheet as it was: not
+        // marked modified, not saved
+        Changes := False;
+        for i := 0 to Spec.Count - 1 do
+            if (Trim(Spec[i]) <> '') and not ((GetFieldFromPipeString(Spec[i], 0) = 'REPLACE') and
+                                              (GetFieldFromPipeString(Spec[i], 6) = '1')) then
+                Changes := True;
+        PreloadReplacements(Doc, Spec);
         // PostProcess must run whatever happens, or Altium's undo stays broken
         SchServer.ProcessControl.PreProcess(Doc, '');
         try
@@ -4111,7 +4750,7 @@ begin
             SchServer.ProcessControl.PostProcess(Doc, '');
         end;
         Doc.GraphicallyInvalidate;
-        if Save then
+        if Changes and Save then
         begin
             ServerDoc := Client.GetDocumentByPath(SheetPath);
             if ServerDoc <> nil then
@@ -4120,7 +4759,7 @@ begin
                 ServerDoc.DoFileSave('');
             end;
         end
-        else
+        else if Changes then
             MarkDocumentModified(SheetPath);
 
         // The run itself succeeded; the server marks the result failed when
@@ -4128,12 +4767,19 @@ begin
         AddJSONBoolean(Props, 'success', True);
         AddJSONProperty(Props, 'sheet', Doc.DocumentName);
         AddJSONInteger(Props, 'applied', Applied);
-        AddJSONBoolean(Props, 'saved', Save);
+        AddJSONBoolean(Props, 'saved', Changes and Save);
         Props.Add(BuildJSONArray(Errors, 'errors'));
+        if SchEditDetails.Count > 0 then Props.Add(BuildJSONArray(SchEditDetails, 'details'));
         Result := BuildJSONObject(Props);
     finally
         Spec.Free;
         Errors.Free;
         Props.Free;
+        SchEditDetails.Free;
+        SchEditDetails := nil;
+        SchReplaceLoaded.Free;
+        SchReplaceLoaded := nil;
+        SchReplaceSlots.Free;
+        SchReplaceSlots := nil;
     end;
 end;
