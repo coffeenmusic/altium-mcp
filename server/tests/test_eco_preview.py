@@ -200,6 +200,49 @@ class NetTest(unittest.TestCase):
             self.assertIn({"pin": "J1-2", "from": "GND", "to": net}, d["change_pin_nets"])
 
 
+class PinMapTest(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(eco_preview.parse_pin_map("(1:2),(2:1),(3:3)"), {"1": ["2"], "2": ["1"], "3": ["3"]})
+        self.assertEqual(eco_preview.parse_pin_map("(G:1, 3, 4, 5, 7, 8),(IN:2),(OUT:6)"),
+                         {"g": ["1", "3", "4", "5", "7", "8"], "in": ["2"], "out": ["6"]})
+        self.assertEqual(eco_preview.parse_pin_map("(1:1),(S:S1, S2)"), {"1": ["1"], "s": ["s1", "s2"]})
+        self.assertEqual(eco_preview.parse_pin_map(""), {})
+        self.assertIsNone(eco_preview.parse_pin_map("1->2"))
+        self.assertIsNone(eco_preview.parse_pin_map("(1:)"))
+
+    # A transistor whose pins 1 and 2 sit on pads 2 and 1, and a filter whose
+    # ground pin G has several pads
+    SOURCE = {"components": [r"\S1\Q|Q1|SOT23|BC848", r"\S1\F|FL1|GP731|Filter"],
+              "pins": ["Q1|1|BASE", "Q1|2|EMIT", "Q1|3|COLL", "FL1|IN|RFIN", "FL1|OUT|RFOUT", "FL1|G|GND"]}
+    TARGET = {"components": [r"\S1\Q|Q1|SOT23|BC848", r"\S1\F|FL1|GP731|Filter"],
+              "pads": ["Q1|2|BASE", "Q1|1|EMIT", "Q1|3|COLL", "FL1|2|RFIN", "FL1|6|RFOUT",
+                       "FL1|1|GND", "FL1|3|GND", "FL1|4|GND", "FL1|5|GND", "FL1|7|GND", "FL1|8|GND"]}
+
+    def compare(self, pin_maps):
+        return eco_preview.compare(eco_preview.parse_source(dict(self.SOURCE, pin_maps=pin_maps)),
+                                   eco_preview.parse_target(self.TARGET), True)
+
+    def test_pins_compared_on_their_pads(self):
+        d = self.compare(["Q1|(1:2),(2:1),(3:3)", "FL1|(G:1, 3, 4, 5, 7, 8),(IN:2),(OUT:6)"])
+        self.assertEqual(d["change_pin_nets"], [])
+        self.assertEqual(d["pin_map_not_compared"], [])
+        # One ground pad left off GND on the board
+        target = dict(self.TARGET, pads=[p for p in self.TARGET["pads"] if p != "FL1|8|GND"] + ["FL1|8|"])
+        d = eco_preview.compare(eco_preview.parse_source(dict(self.SOURCE, pin_maps=[
+            "Q1|(1:2),(2:1),(3:3)", "FL1|(G:1, 3, 4, 5, 7, 8),(IN:2),(OUT:6)"])), eco_preview.parse_target(target), True)
+        self.assertEqual(d["change_pin_nets"], [{"pin": "FL1-8", "from": "", "to": "GND"}])
+
+    def test_without_the_map_pins_go_to_pads_of_their_own_number(self):
+        d = self.compare([])
+        self.assertIn({"pin": "Q1-1", "from": "EMIT", "to": "BASE"}, d["change_pin_nets"])
+
+    def test_unreadable_map_not_compared(self):
+        d = self.compare(["Q1|1->2", "FL1|(G:1, 3, 4, 5, 7, 8),(IN:2),(OUT:6)"])
+        self.assertEqual(d["change_pin_nets"], [])
+        self.assertEqual(d["pin_map_not_compared"], ["Q1"])
+        self.assertNotIn("pin_map_not_compared", eco_preview.summary(d))
+
+
 class ClassAndRoomTest(unittest.TestCase):
     def test_classes_rooms_and_net_classes(self):
         d = diff()

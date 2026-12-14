@@ -8303,7 +8303,11 @@ async def preview_eco(ctx: Context, project_path: str = "", pcb_path: str = "", 
     net (it is not connected, and leaves a board net it is on), while a
     named one-pin net is made with its pin (Altium lists that as Add Nets
     only); board parts with no schematic link are left alone and listed in
-    board_only_components, outside the summary.
+    board_only_components, outside the summary. A pin is compared on the
+    pads the pin map of its part's footprint model names ("(1:2),(2:1)",
+    "(G:1, 3, 4)"; one pin may have several pads), as the ECO does; a part
+    whose pin map cannot be read is listed in pin_map_not_compared, outside
+    the summary, and its pins are not compared.
 
     Not compared, so an empty summary means "no differences of the kinds
     compared", not that an Update PCB would change nothing: net class
@@ -8325,7 +8329,8 @@ async def preview_eco(ctx: Context, project_path: str = "", pcb_path: str = "", 
              rename_nets, change_pin_nets, add/remove_component_classes,
              change_component_class_members, add/remove_net_classes,
              add_rooms, remove_rooms, duplicate_component_classes,
-             board_only_components, skipped_by_project_options ({kind,
+             board_only_components, pin_map_not_compared,
+             skipped_by_project_options ({kind,
              count, reason}); project_options_note if the .PrjPcb could not
              be read (then nothing is left out)
     """

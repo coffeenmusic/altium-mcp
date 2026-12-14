@@ -1949,16 +1949,18 @@ begin
 end;
 
 // Schematic side: components (unique id|designator|footprint|comment), their
-// pins (designator|pin|net), component classes (name|sheet|members joined by
-// ','), rooms (name|descriptor) and net classes (name|nets).
+// pins (designator|pin|net), the pin maps of their footprint models
+// (designator|map), component classes (name|sheet|members joined by ','),
+// rooms (name|descriptor) and net classes (name|nets).
 function GetEcoSource(ProjectPath: String): String;
 var
     Project : IProject;
     Flat    : IDocument;
     Comp    : IComponent;
+    Impl    : IComponentImplementation;
     I, J    : Integer;
     Id, Err, Members : String;
-    Comps, Pins, Classes, Rooms, NetClasses, Props : TStringList;
+    Comps, Pins, Classes, Rooms, NetClasses, Props, PinMaps : TStringList;
 begin
     Project := TargetProject(ProjectPath, Err);
     if Project = nil then
@@ -1979,6 +1981,7 @@ begin
     Rooms := TStringList.Create;
     NetClasses := TStringList.Create;
     Props := TStringList.Create;
+    PinMaps := TStringList.Create;
     try
         // An alternate part is listed a second time, under its original's
         // id with '@<variant>' added; it is sent under that id (the board
@@ -1995,6 +1998,12 @@ begin
             for J := 0 to Comp.DM_PinCount - 1 do
                 Pins.Add(EcoQuote(Comp.DM_PhysicalDesignator + '|' + Comp.DM_Pins(J).DM_PinNumber + '|' +
                                   Comp.DM_Pins(J).DM_FlattenedNetName));
+            // Which pads each pin goes to, '(1:2),(G:3, 4)': the pin map of
+            // the current footprint model (the PCBLIB one, not a sim model)
+            Impl := Comp.DM_CurrentImplementation('PCBLIB');
+            if Impl <> nil then
+                if Impl.DM_PortMap <> '' then
+                    PinMaps.Add(EcoQuote(Comp.DM_PhysicalDesignator + '|' + Impl.DM_PortMap));
         end;
         for I := 0 to Flat.DM_ComponentClassCount - 1 do
         begin
@@ -2030,6 +2039,7 @@ begin
         Props.Add(BuildJSONArray(Classes, 'component_classes'));
         Props.Add(BuildJSONArray(Rooms, 'rooms'));
         Props.Add(BuildJSONArray(NetClasses, 'net_classes'));
+        Props.Add(BuildJSONArray(PinMaps, 'pin_maps'));
         Result := BuildJSONObject(Props);
     finally
         Comps.Free;
@@ -2038,6 +2048,7 @@ begin
         Rooms.Free;
         NetClasses.Free;
         Props.Free;
+        PinMaps.Free;
     end;
 end;
 
