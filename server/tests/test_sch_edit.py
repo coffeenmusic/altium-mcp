@@ -8,7 +8,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from sch_edit import OpError, encode_operations, find_pin, pin_designators, resolve_pins  # noqa: E402
+from sch_edit import (OpError, encode_operations, find_pin, pin_designators, replace_report,  # noqa: E402
+                      resolve_pins)
 
 
 def one(op, unit="mil"):
@@ -214,6 +215,90 @@ class SheetAndWireTest(unittest.TestCase):
         self.assertEqual(lines, ["WIREVTX|10000|20000|30000|40000", "LABELMOVE|10000|20000|A|||||1000000",
                                  "LABELMOVE|10000|20000||50000|60000|1||"])
         self.assertIn("together", encode_operations([{"op": "move_net_label", "x": 1, "y": 2, "to_x": 5}])[1])
+
+
+class ReplaceComponentTest(unittest.TestCase):
+    def test_encoding(self):
+        self.assertEqual(one({"op": "replace_component", "designator": "D1", "item": "CMP-0001-1"}),
+                         "REPLACE|D1|0||CMP-0001-1||0")
+        self.assertEqual(one({"op": "replace_component", "designator": "D2", "item": "CMP-0001-1",
+                              "workspace": "Acme", "keep_pin": 2, "dry_run": True}),
+                         "REPLACE|D2|0|Acme|CMP-0001-1|2|1")
+        self.assertIn("item is", encode_operations([{"op": "replace_component", "designator": "D1",
+                                                     "item": " "}])[1])
+        self.assertIn("needs item", encode_operations([{"op": "replace_component", "designator": "D1"}])[1])
+
+    def test_a_later_reference_to_the_replaced_part_is_refused(self):
+        ops = [{"op": "replace_component", "designator": "U20", "item": "CMP-0001-1"},
+               {"op": "add_junction", "at": "U20.1"}]
+        self.assertIn("earlier operation", resolve_pins(ops, PINS)[1])
+
+    # A two-pin part, 400 mil between the pins, replaced by one with 500 mil:
+    # pin 1 kept at x=700, the wire at pin 2 follows
+    DETAIL = {
+        "op": "replace_component", "designator": "D1", "dry_run": False, "positions_final": True,
+        "pins": [
+            {"pin": "1", "name": "A", "new_name": "A", "old_x": 7000000, "old_y": 1000000,
+             "new_x": 7000000, "new_y": 1000000, "old_direction": 2, "new_direction": 2},
+            {"pin": "2", "name": "K", "new_name": "K", "old_x": 11000000, "old_y": 1000000,
+             "new_x": 12000000, "new_y": 1000000, "old_direction": 0, "new_direction": 0}],
+        "wires_moved": [{"pin": "2", "from_x": 11000000, "from_y": 1000000, "to_x": 12000000, "to_y": 1000000}],
+        "wires_not_moved": [],
+        "shown_texts": [
+            {"name": "Designator", "text": "D1", "left": 0, "bottom": 0, "right": 100, "top": 100},
+            {"name": "Comment", "text": "X_PART", "left": 0, "bottom": 200, "right": 900, "top": 300},
+            {"name": "Value", "text": "=Manufacturer_Part_Number", "left": 100, "bottom": 250, "right": 800,
+             "top": 350}],
+    }
+
+    def test_report_in_mil(self):
+        r = replace_report(self.DETAIL)
+        self.assertEqual(r["pins"][1]["old"], [1100.0, 100.0])
+        self.assertEqual(r["pins"][1]["new"], [1200.0, 100.0])
+        self.assertFalse(r["pins"][1]["direction_changed"])
+        self.assertEqual(r["pin_spacing"], [{"pins": ["1", "2"], "old": 400.0, "new": 500.0}])
+        self.assertTrue(r["spacing_changed"])
+        self.assertEqual(r["wires_moved"], [{"pin": "2", "from": [1100.0, 100.0], "to": [1200.0, 100.0]}])
+        self.assertNotIn("warnings", r)
+
+    def test_overlapping_texts(self):
+        r = replace_report(self.DETAIL)
+        self.assertEqual(r["overlapping_texts"], [["Comment", "Value"]])
+        self.assertEqual(r["shown_texts"][1], {"name": "Comment", "text": "X_PART", "box": [0.0, 0.02, 0.09, 0.03]})
+        # Not judged in a dry run: the texts of the loaded item are not placed yet
+        self.assertNotIn("overlapping_texts", replace_report(dict(self.DETAIL, dry_run=True)))
+
+    def test_unmoved_wire_is_a_warning(self):
+        d = dict(self.DETAIL, wires_moved=[], wires_not_moved=[
+            {"pin": "2", "from_x": 0, "from_y": 0, "to_x": 100000, "to_y": 0, "reason": "a wire has a corner at the pin"}])
+        r = replace_report(d, "mm")
+        self.assertEqual(r["wires_not_moved"][0]["to"], [0.254, 0.0])
+        self.assertIn("pins 2 moved without their wires", r["warnings"][0])
+        self.assertIn("would move", replace_report(dict(d, dry_run=True))["warnings"][0])
+        # A mirrored part in a dry run: positions not final, so no warning
+        self.assertNotIn("warnings", replace_report(dict(d, dry_run=True, positions_final=False)))
+
+    def test_unique_id_not_kept_is_a_warning_only(self):
+        d = dict(self.DETAIL, unique_id={"old": "AAAAAAAA", "new": "BBBBBBBB", "kept": False},
+                 mirrored_as_before=True, pins_pointing_another_way="")
+        r = replace_report(d)
+        self.assertEqual(r["unique_id"], {"old": "AAAAAAAA", "new": "BBBBBBBB", "kept": False})
+        self.assertEqual(len(r["warnings"]), 1)
+        self.assertIn("BBBBBBBB instead of AAAAAAAA", r["warnings"][0])
+        kept = dict(d, unique_id={"old": "AAAAAAAA", "new": "AAAAAAAA", "kept": True})
+        self.assertNotIn("warnings", replace_report(kept))
+
+    def test_mirrored_dry_run_gives_spacing_only(self):
+        r = replace_report(dict(self.DETAIL, dry_run=True, positions_final=False))
+        self.assertIsNone(r["pins"][1]["new"])
+        self.assertIsNone(r["pins"][1]["direction_changed"])
+        self.assertEqual(r["pin_spacing"][0]["new"], 500.0)
+        self.assertIn("only pin_spacing is exact", r["note"])
+
+    def test_mirrored_part_checked_after_placing(self):
+        r = replace_report(dict(self.DETAIL, mirrored_as_before=False, pins_pointing_another_way="1 2"))
+        self.assertEqual(len(r["warnings"]), 2)
+        self.assertIn("pins 1 2 point another way", r["warnings"][0])
 
 
 if __name__ == "__main__":

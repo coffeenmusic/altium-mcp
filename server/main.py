@@ -2122,7 +2122,8 @@ async def rollback_altium_script(ctx: Context, run_id: str, discard_unsaved: boo
     restored straight after the on-disk check, without starting Altium.
 
     Args:
-        run_id (str): The "snapshot" run_id from run_altium_script's result.
+        run_id (str): The "snapshot" run_id from run_altium_script's result,
+            or from edit_schematic's when it saved.
         discard_unsaved (bool): Also restore documents with unsaved changes
             in Altium, losing those changes.
 
@@ -2645,6 +2646,41 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
       move_component    designator, [part], [x, y], [rotation 0/90/180/270],
                         [mirror true/false]. x, y is the part's origin.
       delete_component  designator, [part]
+      replace_component designator, item (a workspace item revision, e.g.
+                        CMP-0001-1), [workspace] (the workspace library's
+                        name; default: the old part's library name),
+                        [keep_pin] (pin number), [dry_run]. Replaces the
+                        part as Altium's Replace Component does: the new
+                        part keeps the old one's unique ID (its link to
+                        the board and to variants), designator, place,
+                        rotation, mirroring and the place and visibility
+                        of its designator and comment; its parameters,
+                        comment text and footprints are the item's own.
+                        Pins are matched by number; different pin numbers,
+                        or (on an unmirrored part) a pin that would point
+                        another way, are refused before anything changes.
+                        A unique ID Altium does not keep, and a mirrored
+                        part that does not come out as before, are only
+                        reported in "warnings": a board update then links
+                        the part by its designator (Automatically Create
+                        Component Links); check the board part and its
+                        variant entries afterwards. keep_pin keeps that pin's
+                        connection point where it was. Wire ends at the
+                        other pins follow them when the wire ends there
+                        and runs in the direction of the move; the others
+                        are listed in wires_not_moved, with a warning.
+                        Reported in "details": old and new item, footprint
+                        and comment, the unique ID old/new/kept, each pin's
+                        connection point before and after, pin_spacing,
+                        the wires moved and not moved, the shown texts, and overlapping_texts (a
+                        comment over a shown parameter, say). dry_run
+                        loads the item and reports without changing the
+                        sheet; for a mirrored part only pin_spacing is
+                        exact then (positions_final is false). Single-part
+                        parts only. Check the result with compare_netlist
+                        (it compiles unsaved edits too); render_sheet
+                        reads the saved file, so it shows the result
+                        only once the sheet is saved
       place_component   library (.SchLib path), symbol, designator, x, y,
                         [rotation], [mirror], [comment]. For a part from a
                         database library, dblib (.DbLib path) and
@@ -2728,10 +2764,15 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
         unit (str): "mil" (default) or "mm".
         save (bool): Save the sheet afterwards (needed before
             check_schematic, which reads the saved file). Otherwise it is
-            left modified for the user to review and save.
+            left modified for the user to review and save. A saved edit
+            is snapshotted first: rollback_altium_script with the
+            result's snapshot run_id puts the file from before back.
+            Unsaved changes the sheet had in Altium are saved with the
+            edit and are not in the snapshot.
 
     Returns:
-        str: JSON with how many operations were applied and the errors.
+        str: JSON with how many operations were applied, the errors, and
+        "details" for operations that report more (replace_component).
     """
     import configparser
     import zipfile
@@ -2776,8 +2817,29 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
     logger.info(f"Editing {sheet_path}: {len(lines)} operations")
     # Part names and parameter values may hold text that is not plain ASCII
     write_altium_text(EXCHANGE_DIR / "sch_edit_spec.txt", "\n".join(lines) + "\n")
+    snap_dir = snapshot = None
+    only_dry_runs = all(isinstance(op, dict) and op.get("op") == "replace_component" and op.get("dry_run")
+                        for op in operations)
+    if save and not only_dry_runs and os.path.exists(sheet_path):
+        # The file before the edit, for rollback_altium_script
+        sb = _sandbox()
+        run_id = sb.new_run_files("Edit").run_id
+        snap_dir = sb.snapshot_dir(run_id)
+        if snap_dir is not None:
+            try:
+                sandbox.take_snapshot(snap_dir, [sheet_path])
+                snapshot = {"run_id": run_id, "files": [sheet_path]}
+                sb.prune()
+            except OSError as e:
+                logger.warning(f"could not snapshot {sheet_path}: {e}")
+                snap_dir = None
     response = await altium_bridge.execute_command("edit_schematic", {
         "sheet_path": sheet_path, "save": bool(save)})
+    if snap_dir is not None:
+        try:
+            sandbox.record_run_end(snap_dir, [])
+        except OSError as e:
+            logger.warning(f"could not record the snapshot's end state: {e}")
     if not response.get("success", False):
         return json.dumps({"success": False,
                            "error": f"Failed to edit the sheet: {response.get('error', 'unknown error')}"})
@@ -2786,6 +2848,11 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
         return result
     if result.get("errors"):
         result["success"] = False
+    if result.get("details"):
+        result["details"] = [sch_edit.replace_report(d, unit) if d.get("op") == "replace_component" else d
+                             for d in result["details"]]
+    if snapshot:
+        result["snapshot"] = snapshot
     return json.dumps(result, indent=2)
 
 # Changes the design: a timeout leaves its outcome unknown, so no blind retry
