@@ -7,6 +7,8 @@ var
     // PreloadReplacements), and which REPLACE record is next
     SchReplaceLoaded : TInterfaceList;
     SchReplaceSlots : TStringList;
+    // Why a REPLACE record's part could not be loaded, one entry per record
+    SchReplaceWhy : TStringList;
     SchReplaceNext : Integer;
 
 // Helper function to convert string to pin electrical type
@@ -3299,16 +3301,18 @@ end;
 
 // Place a symbol from a .SchLib on Doc. Opening the library makes it the
 // current document, so Doc is held by reference throughout.
-function PlaceSchComponent(Doc: ISch_Document; Rec: String; var Msg: String): Boolean;
+// A copy of the symbol named Symbol of the symbol library file LibPath, not
+// yet on any sheet; nil with Msg set when there is none. The library is read
+// from its document (opened if need be), so a symbol added or changed since
+// Altium last loaded the file is seen.
+function LoadLibSymbol(LibPath: String; Symbol: String; var Msg: String): ISch_Component;
 var
     LibDoc   : ISch_Document;
     Iterator : ISch_Iterator;
     Prim     : ISch_GraphicalObject;
-    Found, Replica : ISch_Component;
-    LibPath  : String;
+    Found    : ISch_Component;
 begin
-    Result := False;
-    LibPath := GetFieldFromPipeString(Rec, 2);
+    Result := nil;
     if not FileExists(LibPath) then
     begin
         Msg := 'library not found: ' + LibPath;
@@ -3327,19 +3331,28 @@ begin
     Prim := Iterator.FirstSchObject;
     while Prim <> nil do
     begin
-        if Prim.LibReference = GetFieldFromPipeString(Rec, 3) then Found := Prim;
+        if Prim.LibReference = Symbol then Found := Prim;
         Prim := Iterator.NextSchObject;
     end;
     LibDoc.SchIterator_Destroy(Iterator);
     if Found = nil then
     begin
-        Msg := GetFieldFromPipeString(Rec, 3) + ' not found in ' + LibPath;
+        Msg := Symbol + ' not found in ' + LibPath;
         Exit;
     end;
-    Replica := ReplicateLibSymbol(Found);
+    Result := ReplicateLibSymbol(Found);
+    Result.LibraryPath := LibPath;
+    Result.SourceLibraryName := ExtractFileName(LibPath);
+end;
+
+function PlaceSchComponent(Doc: ISch_Document; Rec: String; var Msg: String): Boolean;
+var
+    Replica : ISch_Component;
+begin
+    Result := False;
+    Replica := LoadLibSymbol(GetFieldFromPipeString(Rec, 2), GetFieldFromPipeString(Rec, 3), Msg);
+    if Replica = nil then Exit;
     Replica.Designator.Text := GetFieldFromPipeString(Rec, 1);
-    Replica.LibraryPath := LibPath;
-    Replica.SourceLibraryName := ExtractFileName(LibPath);
     Replica.Orientation := StrToInt(GetFieldFromPipeString(Rec, 6));
     SchRegister(Doc, Replica);
     if GetFieldFromPipeString(Rec, 7) = '1' then
@@ -4133,17 +4146,24 @@ procedure PreloadReplacements(Doc: ISch_Document; Spec: TStringList);
 var
     i    : Integer;
     NewC : ISch_Component;
+    Why  : String;
 begin
     for i := 0 to Spec.Count - 1 do
     begin
         if GetFieldFromPipeString(Spec[i], 0) <> 'REPLACE' then Continue;
         NewC := nil;
+        Why := '';
         try
+            // A symbol library file is read as place_component reads it.
             // 4: the library is named by its workspace (vault) name
-            NewC := SchServer.LoadComponent(4, ReplaceWorkspace(Doc, Spec[i]), GetFieldFromPipeString(Spec[i], 4));
+            if GetFieldFromPipeString(Spec[i], 7) <> '' then
+                NewC := LoadLibSymbol(GetFieldFromPipeString(Spec[i], 7), GetFieldFromPipeString(Spec[i], 4), Why)
+            else
+                NewC := SchServer.LoadComponent(4, ReplaceWorkspace(Doc, Spec[i]), GetFieldFromPipeString(Spec[i], 4));
         except
             NewC := nil;
         end;
+        SchReplaceWhy.Add(Why);
         if NewC = nil then
             SchReplaceSlots.Add('-1')
         else
@@ -4154,8 +4174,9 @@ begin
     end;
 end;
 
-// REPLACE|designator|part|workspace|item|keep_pin|dry_run
-// Replaces a placed part by an item of a workspace library, step by step as
+// REPLACE|designator|part|workspace|item|keep_pin|dry_run|library
+// Replaces a placed part by an item of a workspace library, or by the symbol
+// named item of the symbol library file library, step by step as
 // the replacement script that kept the parts' unique IDs did: the item is
 // loaded before the edit starts (PreloadReplacements); the old part is
 // removed; the new one gets the old one's rotation, place, designator and
@@ -4204,7 +4225,10 @@ begin
     if Slot >= 0 then NewC := SchReplaceLoaded.Items[Slot];
     if NewC = nil then
     begin
-        Msg := 'could not load ' + Item + ' from the workspace library "' + Workspace + '"';
+        if SchReplaceWhy[SchReplaceNext - 1] <> '' then
+            Msg := SchReplaceWhy[SchReplaceNext - 1]
+        else
+            Msg := 'could not load ' + Item + ' from the workspace library "' + Workspace + '"';
         Exit;
     end;
     Tol := MilsToCoord(1);
@@ -4716,6 +4740,7 @@ begin
     SchEditDetails := TStringList.Create;
     SchReplaceLoaded := TInterfaceList.Create;
     SchReplaceSlots := TStringList.Create;
+    SchReplaceWhy := TStringList.Create;
     SchReplaceNext := 0;
     try
         Spec.LoadFromFile(SpecPath);
@@ -4781,5 +4806,7 @@ begin
         SchReplaceLoaded := nil;
         SchReplaceSlots.Free;
         SchReplaceSlots := nil;
+        SchReplaceWhy.Free;
+        SchReplaceWhy := nil;
     end;
 end;

@@ -220,13 +220,21 @@ class SheetAndWireTest(unittest.TestCase):
 class ReplaceComponentTest(unittest.TestCase):
     def test_encoding(self):
         self.assertEqual(one({"op": "replace_component", "designator": "D1", "item": "CMP-0001-1"}),
-                         "REPLACE|D1|0||CMP-0001-1||0")
+                         "REPLACE|D1|0||CMP-0001-1||0|")
         self.assertEqual(one({"op": "replace_component", "designator": "D2", "item": "CMP-0001-1",
                               "workspace": "Acme", "keep_pin": 2, "dry_run": True}),
-                         "REPLACE|D2|0|Acme|CMP-0001-1|2|1")
+                         "REPLACE|D2|0|Acme|CMP-0001-1|2|1|")
         self.assertIn("item is", encode_operations([{"op": "replace_component", "designator": "D1",
                                                      "item": " "}])[1])
         self.assertIn("needs item", encode_operations([{"op": "replace_component", "designator": "D1"}])[1])
+        # From a symbol library file: item is the symbol's name
+        self.assertEqual(one({"op": "replace_component", "designator": "D1", "item": "DIODE",
+                              "library": "C:\\Lib\\Parts.SchLib"}),
+                         "REPLACE|D1|0||DIODE||0|C:\\Lib\\Parts.SchLib")
+        self.assertIn("not both", encode_operations([{"op": "replace_component", "designator": "D1", "item": "X",
+                                                      "library": "C:\\Lib\\Parts.SchLib", "workspace": "Acme"}])[1])
+        self.assertIn(".SchLib", encode_operations([{"op": "replace_component", "designator": "D1", "item": "X",
+                                                     "library": "C:\\Lib\\Parts.IntLib"}])[1])
 
     def test_a_later_reference_to_the_replaced_part_is_refused(self):
         ops = [{"op": "replace_component", "designator": "U20", "item": "CMP-0001-1"},
