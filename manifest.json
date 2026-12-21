@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "altium-mcp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Altium Designer integration server providing PCB and schematic design automation tools through MCP",
   "author": {
     "name": "Stephen Thompson"
@@ -121,7 +121,7 @@
     },
     {
       "name": "edit_schematic",
-      "description": "Change an existing schematic sheet as one undo step: move, place or delete parts, set parameters, move text, add wires, labels, power ports and junctions"
+      "description": "Change an existing schematic sheet as one undo step: move, place, replace or delete parts, set parameters, move text, add wires, labels, power ports and junctions"
     },
     {
       "name": "get_schematic_pins",
@@ -361,7 +361,7 @@
     },
     {
       "name": "rollback_altium_script",
-      "description": "Undo a run_altium_script run by restoring the documents it copied before the run, refusing files changed on disk since and documents with unsaved changes"
+      "description": "Undo a run_altium_script run, or an edit_schematic call that saved, by restoring the documents copied before it, refusing files changed on disk since and documents with unsaved changes"
     },
     {
       "name": "ensure_altium_script_skill",
