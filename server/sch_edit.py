@@ -30,7 +30,7 @@ LINE_WIDTHS = {"smallest": 0, "small": 1, "medium": 2, "large": 3}
 # Operations whose x, y may be given as "at": a pin reference
 AT_OPS = ("add_net_label", "add_power_port", "add_junction", "add_no_erc", "add_port")
 # Operations that move a part's pins, so a later reference to them is stale
-PIN_MOVING_OPS = ("move_component", "delete_component", "place_component")
+PIN_MOVING_OPS = ("move_component", "delete_component", "place_component", "replace_component")
 
 # op -> (required keys, optional keys)
 OPS = {
@@ -54,6 +54,7 @@ OPS = {
                         ("rotation", "mirror", "comment",
                          # filled in from a DbLib row by dblib.place_operation
                          "db_library", "db_table", "db_key", "db_description", "db_parameters", "db_footprints")),
+    "replace_component": (("designator", "item"), ("part", "workspace", "keep_pin", "dry_run")),
 }
 
 
@@ -384,8 +385,102 @@ def encode_operations(operations: list, unit: str = "mil") -> Tuple[List[str], s
                     footprints = op.get("db_footprints") or []
                     fields += [str(len(footprints))] + [_text(f, "footprint") for f in footprints]
                 lines.append("|".join(fields))
+            elif kind == "replace_component":
+                if not str(op["item"]).strip():
+                    raise OpError("item is the workspace item revision to place, e.g. CMP-0001-1")
+                keep = op.get("keep_pin")
+                lines.append("|".join(["REPLACE", _text(op["designator"], "designator"), part,
+                                       _text(op.get("workspace") or "", "workspace"), _text(op["item"], "item"),
+                                       "" if keep is None else _text(str(keep), "keep_pin"),
+                                       "1" if op.get("dry_run") else "0"]))
         except OpError as e:
             return [], f"operation {i + 1}: {e}"
     if not lines:
         return [], "operations is empty"
     return lines, ""
+
+
+def _boxes_overlap(a: dict, b: dict) -> bool:
+    return a["left"] < b["right"] and b["left"] < a["right"] and a["bottom"] < b["top"] and b["bottom"] < a["top"]
+
+
+def replace_report(detail: dict, unit: str = "mil") -> dict:
+    """A replace_component detail from the bridge, for the caller.
+
+    Coordinates come in internal units and go out in `unit`. Added:
+    pin_spacing, the distance between each two pins before and after, which
+    rotation and mirroring do not change, so it is right in a dry run of a
+    mirrored part too; and overlapping_texts, the pairs of shown texts whose
+    boxes overlap (the new item's comment over one of its shown parameters,
+    say); not for a mirrored part in a dry run, which is not mirrored yet.
+    """
+    scale = COORD_PER[unit]
+
+    def u(v):
+        return round(v / scale, 3)
+
+    out = {k: v for k, v in detail.items() if k not in ("pins", "wires_moved", "wires_not_moved", "shown_texts")}
+    if "new_footprints" in out:
+        out["new_footprints"] = [f for f in str(out["new_footprints"]).split(",") if f]
+    pins = detail.get("pins") or []
+    final = detail.get("positions_final", True)
+    # A mirrored part in a dry run is not mirrored yet: its pin positions and
+    # directions are not the ones a real run gives, so they are left out
+    out["pins"] = [{"pin": p["pin"], "name": p["name"], "new_name": p["new_name"],
+                    "old": [u(p["old_x"]), u(p["old_y"])],
+                    "new": [u(p["new_x"]), u(p["new_y"])] if final else None,
+                    "direction_changed": p["old_direction"] != p["new_direction"] if final else None}
+                   for p in pins]
+    if not final:
+        out["note"] = ("mirrored part in a dry run: only pin_spacing is exact; the new positions are known "
+                       "after a real run")
+    spacing = []
+    for i, a in enumerate(pins):
+        for b in pins[i + 1:]:
+            old = ((a["old_x"] - b["old_x"]) ** 2 + (a["old_y"] - b["old_y"]) ** 2) ** 0.5
+            new = ((a["new_x"] - b["new_x"]) ** 2 + (a["new_y"] - b["new_y"]) ** 2) ** 0.5
+            spacing.append({"pins": [a["pin"], b["pin"]], "old": u(old), "new": u(new)})
+    out["pin_spacing"] = spacing
+    out["spacing_changed"] = any(abs(s["old"] - s["new"]) > 1e-6 for s in spacing)
+    for key in ("wires_moved", "wires_not_moved"):
+        out[key] = [dict({k: v for k, v in w.items() if k not in ("from_x", "from_y", "to_x", "to_y")},
+                         **{"from": [u(w["from_x"]), u(w["from_y"])], "to": [u(w["to_x"]), u(w["to_y"])]})
+                    for w in detail.get(key) or []]
+    texts = detail.get("shown_texts") or []
+    out["shown_texts"] = [{"name": t["name"], "text": t["text"],
+                           "box": [u(t["left"]), u(t["bottom"]), u(t["right"]), u(t["top"])]} for t in texts]
+    warnings = []
+    if out["wires_not_moved"] and out.get("positions_final"):
+        warnings.append("pins " + ", ".join(w["pin"] for w in out["wires_not_moved"]) +
+                        (" would move" if detail.get("dry_run") else " moved") +
+                        " without their wires (see wires_not_moved): the nets there are open until they "
+                        "are reconnected. Check with compare_netlist")
+    if detail.get("pins_pointing_another_way"):
+        warnings.append(f"pins {detail['pins_pointing_another_way']} point another way than before: wires may "
+                        f"now meet the body. Check with compare_netlist, and with render_sheet once saved")
+    if detail.get("mirrored_as_before") is False:
+        warnings.append("the new part is not mirrored as the old one was. Check with render_sheet once saved")
+    uid = detail.get("unique_id")
+    if isinstance(uid, dict) and uid.get("kept") is False:
+        warnings.append(f"Altium gave the new part the unique ID {uid.get('new')} instead of {uid.get('old')}. "
+                        f"Design > Update PCB then reports that it failed to match the part by its unique ID; "
+                        f"Automatically Create Component Links links it by its designator. Check the board "
+                        f"part and, if the project has variants, this part's variant entries after the update")
+    if warnings:
+        out["warnings"] = warnings
+    if final:
+        out["overlapping_texts"] = [[a["name"], b["name"]] for i, a in enumerate(texts) for b in texts[i + 1:]
+                                    if _boxes_overlap(a, b)]
+    return out
+
+
+def wire_vertex_report(detail: dict, unit: str = "mil") -> dict:
+    """A move_wire_vertex detail from the bridge (only sent when a segment now
+    runs at a slant), in `unit`, with the warning."""
+    scale = COORD_PER[unit]
+    at = [round(detail["x"] / scale, 3), round(detail["y"] / scale, 3)]
+    to = [round(detail["to_x"] / scale, 3), round(detail["to_y"] / scale, 3)]
+    return {"op": "move_wire_vertex", "from": at, "to": to,
+            "warning": "a segment at the moved vertex now runs at a slant: the vertex was a corner or end "
+                       "whose neighbouring vertex is not in line with the new place. To shorten a wire to "
+                       "its corner, move the end onto the corner's line, or delete the segment"}
