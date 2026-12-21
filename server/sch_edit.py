@@ -54,7 +54,7 @@ OPS = {
                         ("rotation", "mirror", "comment",
                          # filled in from a DbLib row by dblib.place_operation
                          "db_library", "db_table", "db_key", "db_description", "db_parameters", "db_footprints")),
-    "replace_component": (("designator", "item"), ("part", "workspace", "keep_pin", "dry_run")),
+    "replace_component": (("designator", "item"), ("part", "workspace", "library", "keep_pin", "dry_run")),
 }
 
 
@@ -389,10 +389,15 @@ def encode_operations(operations: list, unit: str = "mil") -> Tuple[List[str], s
                 if not str(op["item"]).strip():
                     raise OpError("item is the workspace item revision to place, e.g. CMP-0001-1")
                 keep = op.get("keep_pin")
+                lib = _text(op.get("library") or "", "library")
+                if lib and op.get("workspace"):
+                    raise OpError("give library (a .SchLib file) or workspace, not both")
+                if lib and not lib.lower().endswith(".schlib"):
+                    raise OpError("library must be the full path of a .SchLib file")
                 lines.append("|".join(["REPLACE", _text(op["designator"], "designator"), part,
                                        _text(op.get("workspace") or "", "workspace"), _text(op["item"], "item"),
                                        "" if keep is None else _text(str(keep), "keep_pin"),
-                                       "1" if op.get("dry_run") else "0"]))
+                                       "1" if op.get("dry_run") else "0", lib]))
         except OpError as e:
             return [], f"operation {i + 1}: {e}"
     if not lines:

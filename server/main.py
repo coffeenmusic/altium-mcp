@@ -2649,7 +2649,10 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
       replace_component designator, item (a workspace item revision, e.g.
                         CMP-0001-1), [workspace] (the workspace library's
                         name; default: the old part's library name),
-                        [keep_pin] (pin number), [dry_run]. Replaces the
+                        [library] (the full path of a .SchLib file: item
+                        is then the name of a symbol in it, and no
+                        workspace is needed), [keep_pin] (pin number),
+                        [dry_run]. Replaces the
                         part as Altium's Replace Component does: the new
                         part keeps the old one's unique ID (its link to
                         the board and to variants), designator, place,
