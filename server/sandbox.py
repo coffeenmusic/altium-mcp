@@ -584,6 +584,90 @@ KNOWN_CRASHES = [
 ]
 
 
+# Calls that reach outside Altium: other programs, files, COM objects, DLLs
+# and other scripts. Work on a design needs none of them, and with them a
+# client that may call run_altium_script could start any program and read
+# any file as the logged-in user (issue #126). Refused unless the user has
+# set HOST_ACCESS_ENV for the server. A method of the same name on an object
+# (List.Append) is not meant, hence the look-behind on the bare procedures.
+HOST_ACCESS_ENV = "ALTIUM_MCP_SCRIPT_HOST_ACCESS"
+HOST_ACCESS = [
+    (r"\b(RunApplication\w*|ShellExecute\w*|WinExec|CreateProcess\w*)\b", "starts another program"),
+    (r"\b(CreateOleObject|GetOleObject|GetActiveOleObject|CreateComObject)\b", "creates a COM object"),
+    (r"\b(LoadFromFile|SaveToFile|TFileStream|TIniFile|TMemIniFile|TRegistry|TRegIniFile)\b",
+     "reads or writes a file or the registry"),
+    (r"(?<![.\w])(AssignFile|Assign|Reset|Rewrite|Append|BlockRead|BlockWrite)\s*\(", "reads or writes a file"),
+    (r"\b(FindFiles|FindFirst|FindNext)\b", "lists the files of a folder"),
+    (r"\b(DeleteFile|RenameFile|CopyFile|MoveFile|CreateDir|ForceDirectories|RemoveDir|MkDir|RmDir)\b",
+     "changes files or folders"),
+    (r"\b(external)\b", "declares a function of a DLL"),
+]
+# Processes that run script text or a script file: the calls above could hide in there
+_SCRIPT_PROCESS_RE = re.compile(r"scriptingsystem|runscript", re.IGNORECASE)
+
+
+def host_access_allowed() -> bool:
+    """Whether the user has allowed scripts to reach outside Altium."""
+    return os.environ.get(HOST_ACCESS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def string_literals(code: str) -> List[Tuple[int, str]]:
+    """(line, text) of each string literal of Pascal source, comments left out."""
+    found = []
+    i, n, line = 0, len(code), 1
+    while i < n:
+        c = code[i]
+        if c == "'":
+            j = i + 1
+            while j < n:
+                if code[j] == "'" and j + 1 < n and code[j + 1] == "'":
+                    j += 2
+                    continue
+                if code[j] == "'" or code[j] == "\n":
+                    break
+                j += 1
+            found.append((line, code[i + 1:j].replace("''", "'")))
+            i = j + 1
+        elif code.startswith("//", i):
+            j = code.find("\n", i)
+            i = n if j < 0 else j
+        elif c == "{" or code.startswith("(*", i):
+            end = "}" if c == "{" else "*)"
+            j = code.find(end, i + 1)
+            j = n if j < 0 else j + len(end)
+            line += code.count("\n", i, j)
+            i = j
+        else:
+            if c == "\n":
+                line += 1
+            i += 1
+    return found
+
+
+def host_access_problems(script: str) -> List[str]:
+    """What in a script reaches outside Altium, by line; empty when nothing does.
+
+    Best effort, by name: it stops the direct routes, it is not a security
+    boundary. The Altium API itself opens and saves documents wherever it is
+    told, and a name can be put together at run time where the language
+    allows it. Strings next to each other are read as one, so a process name
+    split with '+' is still found.
+    """
+    problems = []
+    code = strip_strings_and_comments(script)
+    for lineno, line in enumerate(code.splitlines(), 1):
+        for pat, why in HOST_ACCESS:
+            m = re.search(pat, line, re.IGNORECASE)
+            if m:
+                problems.append(f"line {lineno}: {m.group(1)} {why}")
+    literals = string_literals(script)
+    joined = "".join(text for _, text in literals)
+    if _SCRIPT_PROCESS_RE.search(joined):
+        where = next((ln for ln, text in literals if _SCRIPT_PROCESS_RE.search(text)), literals[0][0])
+        problems.append(f"line {where}: a ScriptingSystem process runs another script")
+    return problems
+
+
 _PREC_TOKEN_RE = re.compile(
     r":=|<>|<=|>=|[=<>()\[\];,]|\b(?:and|or|xor|then|do|of|else|begin|end|until|if|while|repeat|case)\b",
     re.IGNORECASE)

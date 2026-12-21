@@ -1800,6 +1800,15 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
       the compile connects the entry where it was: a Replicate copy at the
       entry it was copied from, which merges nets. edit_schematic's
       edit_sheet_entry sets it for you.
+    - Outside Altium: a script that starts another program (RunApplication),
+      reads, writes, lists or deletes files (LoadFromFile, SaveToFile,
+      AssignFile, FindFiles, DeleteFile, ...), creates a COM object, declares
+      a DLL function or runs another script through a ScriptingSystem process
+      is refused before Altium is called. Return data in ResultText and do
+      the file work with your own tools. Only the user can lift this, for
+      every script, with ALTIUM_MCP_SCRIPT_HOST_ACCESS=1 in the server's
+      environment; skip_lint does not. FileExists, and Altium's own opening
+      and saving of documents (OpenSchDoc, SaveDoc), are not affected.
     - Never register objects into a library document and never write to shared
       or network library paths. Verify the target document kind first
       (ObjectID 32 = schematic, 33 = symbol library).
@@ -1846,6 +1855,18 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
             refused["note"] = ("Altium was not touched. Pass skip_lint=True only if a name is wrongly "
                                "listed as a reserved word.")
         return json.dumps(refused, indent=2)
+    if not sandbox.host_access_allowed():
+        problems = sandbox.host_access_problems(script)
+        if problems:
+            return json.dumps({"success": False,
+                               "error": "refused before execution: the script reaches outside Altium "
+                                        "(another program, files, a COM object, a DLL or another script)",
+                               "problems": problems,
+                               "note": "Altium was not touched. skip_lint does not change this. Only the user "
+                                       f"can allow it, for every script, by setting {sandbox.HOST_ACCESS_ENV}=1 "
+                                       "in the server's environment and restarting it. Do the file work "
+                                       "outside the script where you can: return text in ResultText.",
+                               "executor_wedged": False}, indent=2)
     if not skip_lint:
         # The routines come straight before the statements, so one pass keeps
         # the line numbers and counts PreProcess/PostProcess across both
