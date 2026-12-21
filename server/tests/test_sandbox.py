@@ -905,5 +905,67 @@ class RollbackToolTest(unittest.TestCase):
         self.assertIn(shown.replace("'", "''"), calls[2])
 
 
+class HostAccessTest(unittest.TestCase):
+    """Calls that reach outside Altium (issue #126)."""
+
+    def problems(self, script):
+        return sandbox.host_access_problems(script)
+
+    def test_ordinary_scripts_pass(self):
+        self.assertEqual(self.problems("""var L : TStringList; Doc : ISch_Document;
+begin
+    Doc := OpenSchDoc('C:\\P\\Top.SchDoc');
+    L := TStringList.Create;
+    L.Append('a');
+    L.Assign(List1);
+    ResetParameters;
+    AddStringParameter('ObjectKind', 'Document');
+    RunProcess('WorkspaceManager:OpenObject');
+    if FileExists('C:\\P\\Top.SchDoc') then SaveDoc('C:\\P\\Top.SchDoc');
+    // RunApplication('calc.exe') in a comment, and 'LoadFromFile' in a string
+    ResultText := 'LoadFromFile' + L.Text;
+end;"""), [])
+
+    def test_programs_files_com_and_dlls_are_found(self):
+        for code, word in (("RunApplication('calc.exe');", "RunApplication"),
+                           ("runapplication('cmd.exe /c dir');", "another program"),
+                           ("L.LoadFromFile('C:\\x.txt');", "LoadFromFile"),
+                           ("L.SaveToFile('C:\\x.txt');", "SaveToFile"),
+                           ("FindFiles('C:\\', '*.*', faAnyFile, False, L);", "FindFiles"),
+                           ("AssignFile(F, 'C:\\x.txt');", "AssignFile"),
+                           ("Reset(F);", "Reset"),
+                           ("Rewrite (F);", "Rewrite"),
+                           ("DeleteFile('C:\\x.txt');", "DeleteFile"),
+                           ("O := CreateOleObject('Scripting.FileSystemObject');", "COM object"),
+                           ("S := TFileStream.Create('C:\\x', 0);", "TFileStream"),
+                           ("function GetTickCount : Integer; external 'kernel32.dll';", "DLL")):
+            p = self.problems("begin\n    " + code + "\nend;")
+            self.assertEqual(len(p), 1, code)
+            self.assertIn(word, p[0], code)
+            self.assertTrue(p[0].startswith("line 2:") or "external" in code, p[0])
+
+    def test_another_script_through_a_process_is_found(self):
+        p = self.problems("""begin
+    AddStringParameter('Text', 'begin RunApplication(''calc.exe''); end;');
+    RunProcess('ScriptingSystem:RunScriptText');
+end;""")
+        self.assertEqual(p, ["line 3: a ScriptingSystem process runs another script"])
+        # The process name put together from two strings
+        self.assertEqual(len(self.problems("begin RunProcess('Scripting' + 'System:RunScriptFile'); end;")), 1)
+        self.assertEqual(len(self.problems("begin Client.SendMessage('ScriptingSystem:RunScriptFile', 'x', 255, nil); end;")), 1)
+
+    def test_only_the_environment_allows_it(self):
+        old = os.environ.pop(sandbox.HOST_ACCESS_ENV, None)
+        try:
+            self.assertFalse(sandbox.host_access_allowed())
+            for value, allowed in (("1", True), ("true", True), ("0", False), ("", False), ("no", False)):
+                os.environ[sandbox.HOST_ACCESS_ENV] = value
+                self.assertEqual(sandbox.host_access_allowed(), allowed, value)
+        finally:
+            os.environ.pop(sandbox.HOST_ACCESS_ENV, None)
+            if old is not None:
+                os.environ[sandbox.HOST_ACCESS_ENV] = old
+
+
 if __name__ == "__main__":
     unittest.main()
