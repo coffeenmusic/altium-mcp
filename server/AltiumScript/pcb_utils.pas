@@ -22,6 +22,21 @@ begin
         Result := PCBServer.GetCurrentPCBLibrary;
 end;
 
+// The tool never reads a library footprint's I_ObjectAddress: Altium Designer
+// 26.12 raises an access violation on it that a script cannot catch. So a
+// footprint is recognised by name, and no registration message is sent for
+// a footprint or for a primitive added to one (the object is in the library
+// either way; the view is refreshed at the end).
+
+// Whether two library footprints are the same one. Names are unique in a
+// library, and comparing them needs no object address.
+function SameFootprint(A: IPCB_LibComponent; B: IPCB_LibComponent): Boolean;
+begin
+    Result := False;
+    if (A = nil) or (B = nil) then Exit;
+    Result := (UpperCase(A.Name) = UpperCase(B.Name));
+end;
+
 // A footprint text's justification (which point of the text sits at its
 // x|y, as the Properties panel shows it) as the name the symbol records use
 // (bottom_left ... center ... top_right); '' for a text that has none (its
@@ -309,7 +324,7 @@ begin
                             // library origin), and writes it back to the
                             // footprint when another one is shown
                             if (PcbLib.CurrentComponent <> nil) then
-                                if (PcbLib.CurrentComponent.I_ObjectAddress = LibComp.I_ObjectAddress) then
+                                if SameFootprint(PcbLib.CurrentComponent, LibComp) then
                                 begin
                                     Shown := True;
                                     OX := PcbLib.Board.XOrigin;
@@ -323,7 +338,6 @@ begin
                         LibComp.Name := Trim(GetFieldFromPipeString(Line, 1));
                         LibComp.Description := GetFieldFromPipeString(Line, 2);
                         PcbLib.RegisterComponent(LibComp);
-                        PCBServer.SendMessageToRobots(PcbLib.Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, LibComp.I_ObjectAddress);
                         CreatedCount := CreatedCount + 1;
                     end;
                 end
@@ -362,7 +376,6 @@ begin
                             else
                             begin
                                 LibComp.AddPCBObject(Body);
-                                PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Body.I_ObjectAddress);
                             end;
                             ModelCount := ModelCount + 1;
                         end;
@@ -417,7 +430,6 @@ begin
                     // Every pad the tool creates is locked
                     Pad.Moveable := False;
                     LibComp.AddPCBObject(Pad);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Pad.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'TRACK') then
                 begin
@@ -429,7 +441,6 @@ begin
                     Track.Width := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5))));
                     Track.Layer := LayerId;
                     LibComp.AddPCBObject(Track);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'ARC') then
                 begin
@@ -442,7 +453,6 @@ begin
                     Arc.LineWidth := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 6))));
                     Arc.Layer := LayerId;
                     LibComp.AddPCBObject(Arc);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Arc.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'FILL') then
                 begin
@@ -454,7 +464,6 @@ begin
                     Fill.Rotation := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5)));
                     Fill.Layer := LayerId;
                     LibComp.AddPCBObject(Fill);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Fill.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'VIA') then
                 begin
@@ -466,7 +475,6 @@ begin
                     Via.LowLayer := LayerId;
                     Via.HighLayer := HighLayerId;
                     LibComp.AddPCBObject(Via);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Via.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'REGION') then
                 begin
@@ -483,7 +491,6 @@ begin
                     Region.Layer := LayerId;
                     Region.Kind := StrToInt(Trim(GetFieldFromPipeString(Line, 2)));
                     LibComp.AddPCBObject(Region);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Region.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'TEXT') then
                 begin
@@ -510,7 +517,6 @@ begin
                                 ' for TEXT, left without one') + '"');
                     end;
                     LibComp.AddPCBObject(Text);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Text.I_ObjectAddress);
                     // Its justified point is put at x|y when the footprint
                     // is complete
                     if Matched then
@@ -681,7 +687,7 @@ begin
                     OX := 0;
                     OY := 0;
                     if (PcbLib.CurrentComponent <> nil) then
-                        if (PcbLib.CurrentComponent.I_ObjectAddress = LibComp.I_ObjectAddress) then
+                        if SameFootprint(PcbLib.CurrentComponent, LibComp) then
                         begin
                             OX := PcbLib.Board.XOrigin;
                             OY := PcbLib.Board.YOrigin;
@@ -2720,7 +2726,6 @@ begin
             Pad.Moveable := False;
 
             LibComp.AddPCBObject(Pad);
-            PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Pad.I_ObjectAddress);
 
             if (XMM - WMM/2) < MinX then MinX := XMM - WMM/2;
             if (YMM - HMM/2) < MinY then MinY := YMM - HMM/2;
@@ -2751,7 +2756,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2); Track.y2 := MMsToCoord(CrtY1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := ILayer.MechanicalLayer(15);
@@ -2759,7 +2763,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2); Track.y2 := MMsToCoord(CrtY2);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := ILayer.MechanicalLayer(15);
@@ -2767,7 +2770,6 @@ begin
         Track.x2 := MMsToCoord(CrtX1); Track.y2 := MMsToCoord(CrtY2);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := ILayer.MechanicalLayer(15);
@@ -2775,7 +2777,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2); Track.y2 := MMsToCoord(CrtY2);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Silkscreen on TopOverlay (inset 0.1mm from courtyard)
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
@@ -2784,7 +2785,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2-0.1); Track.y2 := MMsToCoord(CrtY1+0.1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := SilkLayer;
@@ -2792,7 +2792,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2-0.1); Track.y2 := MMsToCoord(CrtY2-0.1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Left silk — split to mark pin 1 (gap at top-left corner for pin 1 indicator)
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
@@ -2801,7 +2800,6 @@ begin
         Track.x2 := MMsToCoord(CrtX1+0.1); Track.y2 := MMsToCoord(CrtY2-0.6);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Right silk
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
@@ -2810,10 +2808,8 @@ begin
         Track.x2 := MMsToCoord(CrtX2-0.1); Track.y2 := MMsToCoord(CrtY2-0.1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Register with library board, navigate, and refresh
-        PCBServer.SendMessageToRobots(PcbLib.Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, LibComp.I_ObjectAddress);
         PCBServer.PostProcess;
         PcbLib.CurrentComponent := LibComp;
         PcbLib.Board.ViewManager_FullUpdate;
