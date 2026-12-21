@@ -1842,6 +1842,10 @@ var
     Have, Want : Integer;
 begin
     Result := Comp.Replicate;
+    // The copy carries the library symbol's unique ID. Left as it is, the
+    // first part placed from a symbol has the same ID on every sheet, and
+    // two sheets of one project then hold parts with one ID
+    Result.UniqueId := GetWorkspace.DM_GenerateUniqueID;
     Want := 0;
     Iter := Comp.SchIterator_Create;
     Obj := Iter.FirstSchObject;
