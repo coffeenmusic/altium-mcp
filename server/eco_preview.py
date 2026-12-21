@@ -9,7 +9,9 @@ Matching follows the comparator's defaults: a schematic component matches
 the board component whose source unique id is its unique id (the sheet-symbol
 path plus the component's id), and a net matches by its pins, so a net whose
 pins all stay together under another name is a rename. Rooms and classes
-match by name.
+match by name. A schematic pin is compared on the pads its footprint
+model's pin map names (parse_pin_map); a part whose map cannot be read is
+listed in pin_map_not_compared and its pins are left out.
 
 A variant's alternate part is compiled as a second component, under its
 original's id with '@<variant>' added. When its footprint differs the board
@@ -35,6 +37,7 @@ nothing.
 """
 
 import ntpath
+import re
 from collections import defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -131,6 +134,28 @@ def _auto_net(net: str, designator: str, pin: str) -> bool:
     return net.lower() == f"net{designator}_{pin}".lower()
 
 
+_MAP_ENTRY = re.compile(r"\(\s*([^:()]+?)\s*:\s*([^()]*?)\s*\)")
+
+
+def parse_pin_map(text: str) -> Optional[Dict[str, List[str]]]:
+    """A footprint model's pin map as Altium writes it, "(1:2),(2:1)" or
+    "(G:1,3,4,5,7,8)": schematic pin (lower case) -> its pads (lower case).
+    A pin it does not name goes to the pad of its own number. {} for no map;
+    None when the text cannot be read as a map."""
+    text = (text or "").strip()
+    if not text:
+        return {}
+    out = {}
+    for m in _MAP_ENTRY.finditer(text):
+        pads = [p.strip().lower() for p in m.group(2).split(",") if p.strip()]
+        if not pads:
+            return None
+        out[m.group(1).lower()] = pads
+    if not out or _MAP_ENTRY.sub("", text).strip(" ,"):
+        return None
+    return out
+
+
 def parse_source(data: dict) -> dict:
     comps = {}
     for item in data.get("components", []):
@@ -152,8 +177,10 @@ def parse_source(data: dict) -> dict:
         classes.append({"name": name, "sheet": sheet, "members": _members(members)})
     rooms = [dict(zip(("name", "descriptor"), _split(i, 2))) for i in data.get("rooms", [])]
     net_classes = [{"name": n, "members": _members(m)} for n, m in (_split(i, 2) for i in data.get("net_classes", []))]
+    # designator|pin map of its current footprint model, for parts that have one
+    pin_maps = {des.lower(): text for des, text in (_split(i, 2) for i in data.get("pin_maps", []))}
     return {"components": comps, "pins": pins, "component_classes": classes, "rooms": rooms,
-            "net_classes": net_classes}
+            "net_classes": net_classes, "pin_maps": pin_maps}
 
 
 def parse_target(data: dict) -> dict:
@@ -281,7 +308,7 @@ def compare(source: dict, target: dict, single_pin_nets: bool = False, options: 
                            "change_comments", "add_nets", "remove_nets", "rename_nets", "change_pin_nets",
                            "add_component_classes", "remove_component_classes", "change_component_class_members",
                            "add_net_classes", "remove_net_classes", "add_rooms", "remove_rooms",
-                           "duplicate_component_classes", "board_only_components")}
+                           "duplicate_component_classes", "board_only_components", "pin_map_not_compared")}
 
     # Components, matched by unique id. The parts of a multi-part component
     # (U1A, U1B) are one board component: a part whose sibling (same
@@ -342,9 +369,25 @@ def compare(source: dict, target: dict, single_pin_nets: bool = False, options: 
             sizes[n] += 1
         solo_named = {n for (d, p), n in all_pins.items() if n and sizes[n] == 1 and not _auto_net(n, d, p)}
         all_pins = {k: (n if sizes[n] > 1 or n in solo_named else "") for k, n in all_pins.items()}
+    # A pin goes to the pads its footprint model's pin map names (one pin
+    # may go to several); a part whose map cannot be read is not compared
+    unread = set()
+    on_pads = {}
+    for (d, p), n in all_pins.items():
+        pin_map = parse_pin_map(source.get("pin_maps", {}).get(d, ""))
+        if pin_map is None:
+            unread.add(d)
+            continue
+        for pad in pin_map.get(p, [p]):
+            on_pads[(d, pad)] = n
+    all_pins = on_pads
+    out["pin_map_not_compared"] = sorted(source["components"][uid]["designator"] for uid in source["components"]
+                                         if source["components"][uid]["designator"].lower() in unread
+                                         and "@" not in uid)
+    unread_pcb = {sch_to_pcb[d].lower() for d in unread if d in sch_to_pcb}
     pcb_names = {n for n in target["pads"].values() if n}
     sch_pins = {(sch_to_pcb[d].lower(), p): n for (d, p), n in all_pins.items() if d in sch_to_pcb}
-    pcb_pins = {k: n for k, n in target["pads"].items() if k[0] in linked}
+    pcb_pins = {k: n for k, n in target["pads"].items() if k[0] in linked and k[0] not in unread_pcb}
     sn, pn = _nets(sch_pins), _nets(pcb_pins)
     by_members = {frozenset(m): name for name, m in pn.items()}
     renamed = {}                                      # board name -> schematic name
@@ -427,7 +470,7 @@ def compare(source: dict, target: dict, single_pin_nets: bool = False, options: 
 
 
 # Listed for information: what the ECO leaves alone or the project's options keep it from doing
-INFO_KINDS = ("board_only_components", "skipped_by_project_options")
+INFO_KINDS = ("board_only_components", "skipped_by_project_options", "pin_map_not_compared")
 
 # What an Update PCB can change that compare() does not look at
 NOT_COMPARED = ("net class members", "component parameters", "differential pairs",
