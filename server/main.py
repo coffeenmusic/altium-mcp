@@ -8613,12 +8613,21 @@ async def create_pcb_footprint(ctx: Context, footprint_name: str, description: s
     logger.info(f"Footprint {footprint_name} created successfully")
     return json.dumps(result, indent=2)
 
+def _server_version(manifest: Path = MCP_DIR.resolve().parent / "manifest.json") -> Optional[str]:
+    """The version in manifest.json, or None: the status answers without it."""
+    try:
+        version = json.loads(manifest.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return version if isinstance(version, str) else None
+
 @_tool(read_only=True)
 async def get_server_status(ctx: Context) -> str:
-    """Get the current status of the Altium MCP server"""
+    """Get the current status of the Altium MCP server, its version included"""
     altium_bridge.config.discover_altium()
     status = {
         "server": "Running",
+        "version": _server_version(),
         "altium_exe": altium_bridge.config.altium_exe_path,
         "script_path": altium_bridge.config.script_path,
         "altium_found": os.path.exists(altium_bridge.config.altium_exe_path),
