@@ -1152,6 +1152,64 @@ begin
     end;
 end;
 
+// JSON list of the dielectrics between two copper layers, top to bottom, or ''
+// when there are not at least two. The upper layer's Dielectric gives them as
+// one, their heights added up.
+function StackupPliesJSON(TheLayerStack: IPCB_LayerStack_V7; UpperLayer: IPCB_LayerObject; LowerLayer: IPCB_LayerObject): String;
+var
+    LayerObject   : IPCB_LayerObject;
+    DielectricIDs : TStringList;
+    Plies         : TStringList;
+    Props         : TStringList;
+    LowerID       : String;
+    Guard         : Integer;
+begin
+    Result := '';
+    DielectricIDs := TStringList.Create;
+    Plies := TStringList.Create;
+    try
+        LayerObject := TheLayerStack.First(eLayerClass_Dielectric);
+        Guard := 0;
+        while (LayerObject <> nil) and (Guard < 1000) do
+        begin
+            DielectricIDs.Add(IntToStr(LayerObject.V7_LayerID.ID));
+            LayerObject := TheLayerStack.Next(eLayerClass_Dielectric, LayerObject);
+            Guard := Guard + 1;
+        end;
+
+        LowerID := IntToStr(LowerLayer.V7_LayerID.ID);
+        LayerObject := TheLayerStack.Next(eLayerClass_Physical, UpperLayer);
+        Guard := 0;
+        while (LayerObject <> nil) and (Guard < 1000) do
+        begin
+            if IntToStr(LayerObject.V7_LayerID.ID) = LowerID then Break;
+            if DielectricIDs.IndexOf(IntToStr(LayerObject.V7_LayerID.ID)) >= 0 then
+            begin
+                Props := TStringList.Create;
+                try
+                    AddJSONProperty(Props, 'layer_name', LayerObject.Name);
+                    AddJSONProperty(Props, 'type', StackupDielectricTypeName(LayerObject.DielectricType));
+                    AddJSONProperty(Props, 'material', LayerObject.DielectricMaterial);
+                    AddJSONNumber(Props, 'height_mils', LayerObject.DielectricHeight / 10000);
+                    AddJSONNumber(Props, 'height_um', LayerObject.DielectricHeight * 0.00254);
+                    AddJSONNumber(Props, 'dielectric_constant', LayerObject.DielectricConstant);
+                    Plies.Add(Trim(BuildJSONObject(Props, 3)));
+                finally
+                    Props.Free;
+                end;
+            end;
+            LayerObject := TheLayerStack.Next(eLayerClass_Physical, LayerObject);
+            Guard := Guard + 1;
+        end;
+
+        if Plies.Count > 1 then
+            Result := Trim(BuildJSONArray(Plies, 'dielectric_plies', 2));
+    finally
+        Plies.Free;
+        DielectricIDs.Free;
+    end;
+end;
+
 // Function to get detailed layer stackup information
 function GetPCBLayerStackup(ROOT_DIR): String;
 var
@@ -1160,6 +1218,7 @@ var
     LayerObject     : IPCB_LayerObject;
     NextLayerObject : IPCB_LayerObject;
     DielObj         : IPCB_DielectricObject;
+    PliesJSON       : String;
     StackupArray    : TStringList;
     LayerProps      : TStringList;
     OutputLines     : TStringList;
@@ -1223,6 +1282,12 @@ begin
                     AddJSONNumber(LayerProps, 'dielectric_height_mils', DielObj.DielectricHeight / 10000);
                     AddJSONNumber(LayerProps, 'dielectric_height_um', DielObj.DielectricHeight * 0.00254);
                     AddJSONNumber(LayerProps, 'dielectric_constant', DielObj.DielectricConstant);
+
+                    // More than one dielectric down to the next copper layer:
+                    // DielObj holds them as one, so list each
+                    PliesJSON := StackupPliesJSON(TheLayerStack, LayerObject, NextLayerObject);
+                    if PliesJSON <> '' then
+                        LayerProps.Add(PliesJSON);
 
                     // Add dielectric thickness to total
                     TotalThickness := TotalThickness + (DielObj.DielectricHeight / 10000);

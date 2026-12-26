@@ -7744,6 +7744,9 @@ async def get_pcb_layer_stackup(ctx: Context) -> str:
 
     Each entry of `layers` is a copper layer, top to bottom, with the dielectric
     below it (type Core, PrePreg or Unspecified; the last layer has none).
+    Where several dielectrics lie between two copper layers, those fields give
+    them as one, with their total height, and `dielectric_plies` lists each,
+    top to bottom.
     `top_surface_dielectric` and `bottom_surface_dielectric` are the solder mask,
     or null. `total_thickness_*` includes the solder mask and
     `thickness_without_soldermask_*` does not. A `substack_count` above 1 marks a
