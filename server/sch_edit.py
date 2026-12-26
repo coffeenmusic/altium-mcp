@@ -409,6 +409,12 @@ def _boxes_overlap(a: dict, b: dict) -> bool:
     return a["left"] < b["right"] and b["left"] < a["right"] and a["bottom"] < b["top"] and b["bottom"] < a["top"]
 
 
+# What became of the wire at each pin that moved: its end followed; the pin
+# left it; the pin is on it still, the stub under the pin removed, or the
+# wire kept as it was
+WIRE_LISTS = ("wires_moved", "wires_not_moved", "wires_removed", "wires_kept")
+
+
 def replace_report(detail: dict, unit: str = "mil") -> dict:
     """A replace_component detail from the bridge, for the caller.
 
@@ -417,14 +423,15 @@ def replace_report(detail: dict, unit: str = "mil") -> dict:
     rotation and mirroring do not change, so it is right in a dry run of a
     mirrored part too; and overlapping_texts, the pairs of shown texts whose
     boxes overlap (the new item's comment over one of its shown parameters,
-    say); not for a mirrored part in a dry run, which is not mirrored yet.
+    say); not for a mirrored part in a dry run, which is not mirrored yet, and
+    whose wire lists are null: not known.
     """
     scale = COORD_PER[unit]
 
     def u(v):
         return round(v / scale, 3)
 
-    out = {k: v for k, v in detail.items() if k not in ("pins", "wires_moved", "wires_not_moved", "shown_texts")}
+    out = {k: v for k, v in detail.items() if k not in ("pins", *WIRE_LISTS, "shown_texts")}
     if "new_footprints" in out:
         out["new_footprints"] = [f for f in str(out["new_footprints"]).split(",") if f]
     pins = detail.get("pins") or []
@@ -437,8 +444,8 @@ def replace_report(detail: dict, unit: str = "mil") -> dict:
                     "direction_changed": p["old_direction"] != p["new_direction"] if final else None}
                    for p in pins]
     if not final:
-        out["note"] = ("mirrored part in a dry run: only pin_spacing is exact; the new positions are known "
-                       "after a real run")
+        out["note"] = ("mirrored part in a dry run: only pin_spacing is exact; the new positions "
+                       "and the wires are known after a real run")
     spacing = []
     for i, a in enumerate(pins):
         for b in pins[i + 1:]:
@@ -447,10 +454,10 @@ def replace_report(detail: dict, unit: str = "mil") -> dict:
             spacing.append({"pins": [a["pin"], b["pin"]], "old": u(old), "new": u(new)})
     out["pin_spacing"] = spacing
     out["spacing_changed"] = any(abs(s["old"] - s["new"]) > 1e-6 for s in spacing)
-    for key in ("wires_moved", "wires_not_moved"):
+    for key in WIRE_LISTS:
         out[key] = [dict({k: v for k, v in w.items() if k not in ("from_x", "from_y", "to_x", "to_y")},
                          **{"from": [u(w["from_x"]), u(w["from_y"])], "to": [u(w["to_x"]), u(w["to_y"])]})
-                    for w in detail.get(key) or []]
+                    for w in detail.get(key) or []] if final else None
     texts = detail.get("shown_texts") or []
     out["shown_texts"] = [{"name": t["name"], "text": t["text"],
                            "box": [u(t["left"]), u(t["bottom"]), u(t["right"]), u(t["top"])]} for t in texts]
