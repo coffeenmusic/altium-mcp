@@ -2695,7 +2695,10 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         connection point where it was. Wire ends at the
                         other pins follow them when the wire ends there
                         and runs in the direction of the move; the others
-                        are listed in wires_not_moved, with a warning.
+                        are listed in wires_not_moved, with a warning. A
+                        pin that lands on its old wire keeps its net: the
+                        stub under it is taken off (wires_removed), or the
+                        wire kept, with the reason (wires_kept).
                         Reported in "details": old and new item, old and
                         new comment, old_footprint and new_footprint (the
                         current footprint model of each part as Altium
@@ -2709,11 +2712,11 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         a shown parameter, say). dry_run
                         loads the item and reports without changing the
                         sheet; for a mirrored part only pin_spacing is
-                        exact then (positions_final is false). Single-part
-                        parts only. Check the result with compare_netlist
-                        (it compiles unsaved edits too); render_sheet
-                        reads the saved file, so it shows the result
-                        only once the sheet is saved
+                        exact then (positions_final is false, the wire
+                        lists null). Single-part parts only. Check the
+                        result with compare_netlist (it compiles unsaved
+                        edits too); render_sheet reads the saved file, so
+                        it shows the result only once the sheet is saved
       place_component   library (.SchLib path), symbol, designator, x, y,
                         [rotation], [mirror], [comment]. For a part from a
                         database library, dblib (.DbLib path) and
