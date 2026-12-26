@@ -6258,7 +6258,8 @@ async def route_path(ctx: Context, net: str, start, waypoints: list, layer: str 
     Refused before anything is added: a layer the board does not have, a
     surface-mount pad reached on another layer than its own (that would put
     a via in the pad), and a pad or via on another net, unless the
-    allow_ options say otherwise.
+    allow_ options say otherwise. A via whose hole is not smaller than its
+    diameter, from the arguments or the rule, is refused too.
 
     Args:
         net (str): The net; it must exist on the board.
@@ -6322,6 +6323,12 @@ async def route_path(ctx: Context, net: str, start, waypoints: list, layer: str 
         chamfer = geo.to_coord(corner_chamfer, unit)
     except (TypeError, ValueError) as e:
         return json.dumps({"success": False, "error": str(e)})
+    # A rule's sizes are compared by the script, with the via on the board
+    if int(sizes["via_size"]) > 0 and int(sizes["via_hole"]) >= int(sizes["via_size"]):
+        return json.dumps({"success": False, "error":
+                           f"via_hole {via_hole} {unit} (via_hole argument) is not smaller than its diameter "
+                           f"{via_size} {unit} (via_size argument): no fabricator can make such a via; "
+                           "nothing was added"})
     refs = [p[1] for p in pts if p[0] == "ref"]
     located = {}
     if refs:
