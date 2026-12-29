@@ -484,6 +484,7 @@ end;
 function LayoutAddPour(Board: IPCB_Board; Spec: TStringList; Start: Integer): IPCB_Polygon;
 var
     Poly : IPCB_Polygon;
+    Seg  : TPolySegment;
     Line : String;
     n, i : Integer;
 begin
@@ -501,6 +502,11 @@ begin
     Poly.PointCount := n;
     for i := 0 to n - 1 do
         Poly.Segments[i] := LayoutSegment(Board, Spec[Start + 1 + i]);
+    // Altium keeps the first vertex again after the last one, as a line vertex;
+    // left out, it is absolute (0,0) and the outline has a spike to there (#137)
+    Seg := Poly.Segments[0];
+    Seg.Kind := ePolySegmentLine;
+    Poly.Segments[n] := Seg;
     if GetFieldFromPipeString(Line, 2) <> '' then
         Poly.Net := LayoutNet(Board, GetFieldFromPipeString(Line, 2));
     Poly.PourOver := StrToInt(GetFieldFromPipeString(Line, 5));

@@ -6433,6 +6433,8 @@ begin
                 Poly.Segments[n] := Seg;
                 n := n + 1;
             end;
+        // The closing entry: the first vertex again, as Altium keeps it (#137)
+        Poly.Segments[n] := Poly.Segments[0];
         if Net <> nil then Poly.Net := Net;
         if PourOverSameNet then
             Poly.PourOver := ePolygonPourOver_SameNet
