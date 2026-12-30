@@ -274,7 +274,7 @@ Altium pitfalls the tools work around:
 - `ensure_altium_script_skill`: Check whether the [altium-script skill](https://github.com/coffeenmusic/altium-scripts-skill) (Altium DelphiScript API reference, examples, and conventions) is installed, and install it on request. Skills load at client startup, so a newly installed skill appears after a restart.
 
 ### Server Status
-- `get_server_status`: Check the status of the MCP server, including paths to Altium and script files
+- `get_server_status`: Check the status of the MCP server, including its version and the paths to Altium and script files
 
 ## How It Works
 
