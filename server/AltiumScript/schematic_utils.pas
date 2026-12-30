@@ -4106,6 +4106,191 @@ begin
     Result := Why = '';
 end;
 
+// Whether (X, Y) is on the stub a pin that went from (PX, PY) to (TX, TY)
+// leaves: the segment between the two, its end under the pin left out
+function OnStub(PX, PY, TX, TY, X, Y, Tol: Integer): Boolean;
+begin
+    if (Abs(X - TX) <= Tol) and (Abs(Y - TY) <= Tol) then Result := False
+    else if (Abs(X - PX) <= Tol) and (Abs(Y - PY) <= Tol) then Result := True
+    else Result := InsideSegment(PX, PY, TX, TY, X, Y, Tol);
+end;
+
+// The wire at a pin that went from (X, Y) to (TX, TY) and whose wire end did
+// not follow (WireEndMovable). '' when no wire with a vertex at the old place
+// touches the new one: the pin has left its wire. Otherwise the pin is on the
+// wire still, and its net is whole: 'REMOVED' when the segment between the
+// two places, a stub under the pin now, joins nothing else and is taken off
+// the sheet (Dry: would be), or else why the wire is kept. The replaced part,
+// on the sheet as OldId or NewId, is passed over; its new pins are NewPins.
+function SettleWireAtPin(Doc: ISch_Document; OldId, NewId, PinNo: String; NewPins: TStringList;
+                         X, Y, TX, TY: Integer; Dry: Boolean): String;
+var
+    Iterator, PinIter : ISch_Iterator;
+    Wire     : ISch_Wire;
+    Obj      : ISch_GraphicalObject;
+    Comp     : ISch_Component;
+    Pin      : ISch_Pin;
+    AtOld    : TList;
+    P        : TLocation;
+    Tol, i, k, n, HotX, HotY : Integer;
+    Connected, HeldThere : Boolean;
+    Why      : String;
+begin
+    Result := '';
+    Why := '';
+    Tol := MilsToCoord(1);
+    Connected := False;
+    // Whether the pin has something else to meet at its new place
+    HeldThere := False;
+    AtOld := TList.Create;
+    try
+        Iterator := Doc.SchIterator_Create;
+        Iterator.AddFilter_ObjectSet(MkSet(eWire));
+        Wire := Iterator.FirstSchObject;
+        while Wire <> nil do
+        begin
+            n := 0;
+            for k := 1 to Wire.VerticesCount do
+                if (Abs(Wire.Vertex[k].X - X) <= Tol) and (Abs(Wire.Vertex[k].Y - Y) <= Tol) then n := k;
+            if n > 0 then
+            begin
+                AtOld.Add(Wire);
+                if WireTouches(Wire, TX, TY, Tol) then Connected := True;
+            end
+            else
+            begin
+                if WireTouches(Wire, TX, TY, Tol) then HeldThere := True;
+                if WireTouches(Wire, X, Y, Tol) then Why := 'another wire meets it';
+                for k := 1 to Wire.VerticesCount do
+                    if OnStub(X, Y, TX, TY, Wire.Vertex[k].X, Wire.Vertex[k].Y, Tol) then
+                        Why := 'another wire meets it';
+            end;
+            Wire := Iterator.NextSchObject;
+        end;
+        Doc.SchIterator_Destroy(Iterator);
+        if not Connected then Exit;
+
+        if AtOld.Count > 1 then
+            Why := 'another wire meets it'
+        else
+        begin
+            // n: the end the wire has at the old place, k: the vertex next to it
+            Wire := AtOld[0];
+            n := 0;
+            k := 0;
+            if (Abs(Wire.Vertex[1].X - X) <= Tol) and (Abs(Wire.Vertex[1].Y - Y) <= Tol) then
+            begin
+                n := 1;
+                k := 2;
+            end
+            else if (Abs(Wire.Vertex[Wire.VerticesCount].X - X) <= Tol) and
+                    (Abs(Wire.Vertex[Wire.VerticesCount].Y - Y) <= Tol) then
+            begin
+                n := Wire.VerticesCount;
+                k := n - 1;
+            end;
+            if n = 0 then
+                Why := 'the wire has a corner at the old place'
+            else if (Abs(Wire.Vertex[k].X - TX) > Tol) or (Abs(Wire.Vertex[k].Y - TY) > Tol) then
+                Why := 'the wire turns before the new place';
+            if Wire.VerticesCount > 2 then HeldThere := True;
+        end;
+
+        if Why = '' then
+        begin
+            Iterator := Doc.SchIterator_Create;
+            Iterator.AddFilter_ObjectSet(MkSet(eJunction, eNetLabel, ePowerObject, ePort, eNoERC, eParameterSet));
+            Obj := Iterator.FirstSchObject;
+            while Obj <> nil do
+            begin
+                if OnStub(X, Y, TX, TY, Obj.Location.X, Obj.Location.Y, Tol) then
+                begin
+                    if Obj.ObjectId = eNetLabel then Why := 'a net label is on it'
+                    else if Obj.ObjectId = ePowerObject then Why := 'a power port is on it'
+                    else if Obj.ObjectId = eJunction then Why := 'a junction is on it'
+                    else if Obj.ObjectId = ePort then Why := 'a port is on it'
+                    else if Obj.ObjectId = eNoERC then Why := 'a No ERC marker is on it'
+                    else Why := 'a directive is on it';
+                end
+                else if Obj.ObjectId = ePort then
+                begin
+                    if PortEndAt(Obj, X, Y, Tol) then Why := 'a port is on it';
+                    if PortEndAt(Obj, TX, TY, Tol) then HeldThere := True;
+                end
+                // One of these alone on a pin's end holds its net, as a port does
+                else if (Obj.ObjectId = eNetLabel) or (Obj.ObjectId = ePowerObject) then
+                begin
+                    if (Abs(Obj.Location.X - TX) <= Tol) and (Abs(Obj.Location.Y - TY) <= Tol) then HeldThere := True;
+                end;
+                Obj := Iterator.NextSchObject;
+            end;
+            Doc.SchIterator_Destroy(Iterator);
+        end;
+
+        if Why = '' then
+        begin
+            for i := 0 to NewPins.Count - 1 do
+                if NewPins.Names[i] <> PinNo then
+                    if OnStub(X, Y, TX, TY, StrToInt(GetFieldFromPipeString(NewPins.ValueFromIndex[i], 0)),
+                              StrToInt(GetFieldFromPipeString(NewPins.ValueFromIndex[i], 1)), Tol) then
+                        Why := 'another pin is on it';
+            Iterator := Doc.SchIterator_Create;
+            Iterator.AddFilter_ObjectSet(MkSet(eSchComponent));
+            Comp := Iterator.FirstSchObject;
+            while Comp <> nil do
+            begin
+                if (Comp.UniqueId <> OldId) and (Comp.UniqueId <> NewId) then
+                begin
+                    PinIter := Comp.SchIterator_Create;
+                    PinIter.AddFilter_ObjectSet(MkSet(ePin));
+                    Pin := PinIter.FirstSchObject;
+                    while Pin <> nil do
+                    begin
+                        if ((Pin.OwnerPartId = 0) or (Pin.OwnerPartId = Comp.CurrentPartID)) and
+                           (Pin.OwnerPartDisplayMode = Comp.DisplayMode) then
+                        begin
+                            GetPinHotEnd(Pin, HotX, HotY);
+                            if OnStub(X, Y, TX, TY, HotX, HotY, Tol) then Why := 'another pin is on it';
+                            if (Abs(HotX - TX) <= Tol) and (Abs(HotY - TY) <= Tol) then HeldThere := True;
+                        end;
+                        Pin := PinIter.NextSchObject;
+                    end;
+                    Comp.SchIterator_Destroy(PinIter);
+                end;
+                Comp := Iterator.NextSchObject;
+            end;
+            Doc.SchIterator_Destroy(Iterator);
+        end;
+        if (Why = '') and (not HeldThere) then
+            Why := 'no other wire, pin, port, power port or net label is at its far end';
+
+        if Why <> '' then
+        begin
+            Result := Why;
+            Exit;
+        end;
+        Result := 'REMOVED';
+        if Dry then Exit;
+        if Wire.VerticesCount = 2 then
+            SchRemove(Doc, Wire)
+        else
+        begin
+            // The wire goes on from the vertex under the pin
+            SchBeginModify(Wire);
+            if n = 1 then
+                for i := 1 to Wire.VerticesCount - 1 do
+                begin
+                    P := Wire.Vertex[i + 1];
+                    Wire.Vertex[i] := P;
+                end;
+            Wire.VerticesCount := Wire.VerticesCount - 1;
+            SchEndModify(Wire);
+        end;
+    finally
+        AtOld.Free;
+    end;
+end;
+
 // One pin of a replace_component report
 function ReplacePinJSON(Pin: String; OldRec: String; NewRec: String): String;
 var
@@ -4191,7 +4376,9 @@ end;
 // flag. The parameters, comment text and footprints are the item's own.
 // Pins are matched by number. keep_pin keeps that pin's connection point
 // where it was; wire ends at the other pins follow them when the wire runs
-// in the direction of the move. A unique ID Altium does not keep is
+// in the direction of the move. A pin that lands on its old wire keeps its
+// net: the stub under it goes, or the wire is reported as kept
+// (SettleWireAtPin). A unique ID Altium does not keep is
 // reported, not refused: a board update links the part by its designator.
 // Old pins, new pins, moved and unmoved wire ends, footprints, the unique
 // IDs and the shown texts go to SchEditDetails. dry_run changes nothing; a
@@ -4200,9 +4387,9 @@ function ReplaceSchComponent(Doc: ISch_Document; Rec: String; var Msg: String): 
 var
     Old, NewC  : ISch_Component;
     Ambiguous, Dry, PosFinal, Mirrored : Boolean;
-    Workspace, Item, KeepPin, Pin, Why, UId, NewId, Des, OldRec, NewRec, Turned : String;
+    Workspace, Item, KeepPin, Pin, Why, Settled, UId, NewId, Des, OldRec, NewRec, Turned : String;
     LocX, LocY, Orient, Slot : Integer;
-    OldPins, NewPins, Detail, PinItems, Moved, Unmoved, Texts, Entry, UIdItem, Poses : TStringList;
+    OldPins, NewPins, Detail, PinItems, Moved, Unmoved, Removed, Kept, Texts, Entry, UIdItem, Poses : TStringList;
     i, DX, DY, OX, OY, NX, NY, Tol : Integer;
 begin
     Result := False;
@@ -4242,6 +4429,8 @@ begin
     PinItems := TStringList.Create;
     Moved := TStringList.Create;
     Unmoved := TStringList.Create;
+    Removed := TStringList.Create;
+    Kept := TStringList.Create;
     Texts := TStringList.Create;
     Entry := TStringList.Create;
     UIdItem := TStringList.Create;
@@ -4287,7 +4476,8 @@ begin
         NoteTextPoses(Poses, Old);
         AddJSONProperty(Detail, 'op', 'replace_component');
         AddJSONProperty(Detail, 'designator', Des);
-        AddJSONProperty(Detail, 'workspace', Workspace);
+        // A part from a library file came from no workspace
+        if GetFieldFromPipeString(Rec, 7) = '' then AddJSONProperty(Detail, 'workspace', Workspace);
         AddJSONProperty(Detail, 'old_item', Old.DesignItemId);
         AddJSONProperty(Detail, 'new_item', NewC.DesignItemId);
         AddJSONProperty(Detail, 'old_footprint', CurrentFootprint(Old));
@@ -4414,13 +4604,26 @@ begin
                 Moved.Add(BuildJSONObject(Entry, 2))
             else
             begin
-                AddJSONProperty(Entry, 'reason', Why);
-                Unmoved.Add(BuildJSONObject(Entry, 2));
+                Settled := SettleWireAtPin(Doc, UId, NewC.UniqueId, Pin, NewPins, OX, OY, NX, NY, Dry);
+                if Settled = 'REMOVED' then
+                    Removed.Add(BuildJSONObject(Entry, 2))
+                else if Settled <> '' then
+                begin
+                    AddJSONProperty(Entry, 'reason', Settled);
+                    Kept.Add(BuildJSONObject(Entry, 2));
+                end
+                else
+                begin
+                    AddJSONProperty(Entry, 'reason', Why);
+                    Unmoved.Add(BuildJSONObject(Entry, 2));
+                end;
             end;
         end;
         Detail.Add(BuildJSONArray(PinItems, 'pins', 1));
         Detail.Add(BuildJSONArray(Moved, 'wires_moved', 1));
         Detail.Add(BuildJSONArray(Unmoved, 'wires_not_moved', 1));
+        Detail.Add(BuildJSONArray(Removed, 'wires_removed', 1));
+        Detail.Add(BuildJSONArray(Kept, 'wires_kept', 1));
         // Read last: on a real run, from the part as placed
         AddJSONProperty(Detail, 'new_footprint', CurrentFootprint(NewC));
         AddJSONProperty(Detail, 'new_footprints', FootprintNames(NewC));
@@ -4435,6 +4638,8 @@ begin
         PinItems.Free;
         Moved.Free;
         Unmoved.Free;
+        Removed.Free;
+        Kept.Free;
         Texts.Free;
         Entry.Free;
         UIdItem.Free;
