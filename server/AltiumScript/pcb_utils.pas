@@ -141,6 +141,17 @@ begin
         Result := StrToIntDef(Named.Values[U], eNoLayer);
 end;
 
+// A number of a spec record, 0 when the field is empty or left out
+function SpecNumber(Line: String; Index: Integer): Double;
+var
+    S : String;
+begin
+    Result := 0;
+    S := Trim(GetFieldFromPipeString(Line, Index));
+    if (S <> '') then
+        Result := SafeStrToFloat(S);
+end;
+
 // Create many footprints in a single script run from a spec file (plain
 // text, pipe-delimited; coords in mils, layers as names, shapes/hole types
 // as raw enum ints - symmetric with get_footprint_primitives):
@@ -354,30 +365,42 @@ begin
                             Problems.Add('"' + JSONEscapeString(LibComp.Name + ': could not load 3D model ' + ModelPath) + '"')
                         else
                         begin
-                            // Embedded unless the embed field is 0
-                            if (Trim(GetFieldFromPipeString(Line, 9)) = '0') then
-                                Model.Embed := False;
-                            Model.SetState(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))),
-                                           SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))),
-                                           SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5))),
-                                           MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 6)))));
+                            // Altium gives a model for any file. With no 3D shape in
+                            // it the outline is empty - before it is turned or
+                            // raised, which makes a small block of an empty file
                             Body.Model := Model;
                             Body.SetState_FromModel;
-                            Body.Layer := LayerId;
-                            Body.MoveByXY(OX + MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 7)))),
-                                          OY + MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 8)))));
-                            // Added to the footprint itself, a body for the
-                            // shown footprint is lost when another is shown
-                            if Shown then
+                            if (Body.Area = 0) then
                             begin
-                                PcbLib.Board.AddPCBObject(Body);
-                                PCBServer.SendMessageToRobots(PcbLib.Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Body.I_ObjectAddress);
+                                Problems.Add('"' + JSONEscapeString(LibComp.Name + ': no 3D shape in ' + ModelPath +
+                                    ' - not a STEP file, or a damaged one') + '"');
+                                PCBServer.DestroyPCBObject(Body);
                             end
                             else
                             begin
-                                LibComp.AddPCBObject(Body);
+                                // Embedded unless the embed field is 0
+                                if (Trim(GetFieldFromPipeString(Line, 9)) = '0') then
+                                    Model.Embed := False;
+                                Model.SetState(SpecNumber(Line, 3), SpecNumber(Line, 4), SpecNumber(Line, 5),
+                                               MilsToCoord(SpecNumber(Line, 6)));
+                                Body.Model := Model;
+                                Body.SetState_FromModel;
+                                Body.Layer := LayerId;
+                                Body.MoveByXY(OX + MilsToCoord(SpecNumber(Line, 7)),
+                                              OY + MilsToCoord(SpecNumber(Line, 8)));
+                                // Added to the footprint itself, a body for the
+                                // shown footprint is lost when another is shown
+                                if Shown then
+                                begin
+                                    PcbLib.Board.AddPCBObject(Body);
+                                    PCBServer.SendMessageToRobots(PcbLib.Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Body.I_ObjectAddress);
+                                end
+                                else
+                                begin
+                                    LibComp.AddPCBObject(Body);
+                                end;
+                                ModelCount := ModelCount + 1;
                             end;
-                            ModelCount := ModelCount + 1;
                         end;
                     end;
                 end

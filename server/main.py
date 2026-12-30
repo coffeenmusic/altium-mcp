@@ -2426,8 +2426,10 @@ async def create_footprints_batch(ctx: Context, spec_file: str) -> str:
             MODEL3D|<STEP file>|<layer>|<rot_x>|<rot_y>|<rot_z>|<z_offset>[|<x>|<y>[|<embed 1/0>]]
                 add a 3D body from a STEP file: rotations in degrees,
                 z_offset (model height above the board) and x|y (offset
-                from the footprint origin) in mils, embedded in the
-                library unless embed is 0. Read the result back with
+                from the footprint origin, 0 if left out) in mils,
+                embedded in the library unless embed is 0. A file with
+                no 3D shape in it is not added and is listed in
+                problems. Read the result back with
                 get_footprint_primitives (bodies_3d); its rotations and
                 z offset appear only once the library is saved.
             A layer is Altium's name for it ("Top Overlay", "Multi Layer",
