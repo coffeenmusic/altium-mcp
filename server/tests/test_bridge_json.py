@@ -60,6 +60,17 @@ class RoutePathTest(unittest.TestCase):
         self.assertIn("needs check", out["error"])
         self.assertEqual(asked, [])
 
+    def test_via_hole_not_smaller_than_diameter_is_refused_before_altium(self):
+        for size, hole, unit in ((15, 15, "mil"), (15, 20, "mil"), (0.5, 0.5, "mm")):
+            for dry_run in (True, False):
+                with self.subTest(size=size, hole=hole, dry_run=dry_run):
+                    out, asked = route({}, net="SIG", start=[0, 0, "Top Layer"], waypoints=[[150, 0]],
+                                       via_size=size, via_hole=hole, unit=unit, dry_run=dry_run)
+                    self.assertFalse(out["success"], out)
+                    self.assertIn(f"via_hole {hole} {unit} (via_hole argument)", out["error"])
+                    self.assertIn(f"{size} {unit} (via_size argument)", out["error"])
+                    self.assertEqual(asked, [])
+
     def test_route_is_a_change(self):
         self.assertTrue(main._is_mutating("geometry", {"geometry": "route"}))
         self.assertFalse(main._is_mutating("geometry", {"geometry": "locate"}))
