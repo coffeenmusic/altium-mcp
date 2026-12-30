@@ -6657,11 +6657,19 @@ async def render_pcb(ctx: Context, bbox: list = None, layers: list = None, dpi: 
 async def render_sheet(ctx: Context, sheet_path: str, bbox: list = None, dpi: float = 150, unit: str = "mil"):
     """
     Draw a schematic sheet, or part of it, as a picture: wires, buses,
-    junctions, component bodies with pins, net labels, power ports, ports,
-    sheet symbols and visible texts.
+    junctions, component bodies with pins, net labels, power ports, ports
+    (pointed as their I/O type), sheet symbols with entries, texts, text
+    frames and placed pictures (a block diagram pasted as an image, say).
 
-    Read from the .SchDoc file, so Altium need not have it open and nothing
-    in Altium changes; changes not yet saved in Altium are not shown.
+    This is a simplified redraw from the saved .SchDoc file, not Altium's
+    screen: Altium need not have the sheet open and nothing in Altium
+    changes, but changes not yet saved are not shown, and the sheet template
+    (border, title block and a heading in it) is left out. To see exactly
+    what Altium shows, use get_screenshot with target
+    "document:<sheet name>".
+
+    Do not conclude from a blank or sparse picture that something is missing
+    from the sheet: read "pictures" and "not_drawn" in the result first.
 
     Args:
         sheet_path (str): Full path of the .SchDoc.
@@ -6672,12 +6680,17 @@ async def render_sheet(ctx: Context, sheet_path: str, bbox: list = None, dpi: fl
         unit (str): "mil" (default) or "mm".
 
     Returns:
-        JSON (bbox in mils, dpi, size) and the PNG
+        JSON and the PNG. The JSON has bbox in mils, dpi and size;
+        pictures: every placed picture in view with its file name, box and
+        drawn, or the problem (its image data is missing from the file or
+        cannot be read, or it is only linked) - such a one is shown as a red
+        crossed frame; not_drawn: what else is in view but left out, counted
+        by kind (harness connectors, directives, ...).
     """
     import io
     import pcb_geometry as geo
     import render
-    from schdoc_reader import read_schdoc
+    from schdoc_reader import read_pictures, read_schdoc_streams
 
     path = long_path(sheet_path)
     if not path.lower().endswith(".schdoc") or not os.path.isfile(path):
@@ -6694,7 +6707,8 @@ async def render_sheet(ctx: Context, sheet_path: str, bbox: list = None, dpi: fl
 
     def draw():
         # Reading, drawing and encoding all take time: off the event loop
-        image, info = render.render_sheet(read_schdoc(path), box, dpi)
+        records, additional = read_schdoc_streams(path)
+        image, info = render.render_sheet(records, box, dpi, read_pictures(path), additional)
         buf = io.BytesIO()
         image.save(buf, format="PNG")
         return buf, info
@@ -6730,6 +6744,10 @@ async def get_screenshot(ctx: Context, target: str = None, view_type: str = None
                          hide_floating_panels: bool = False, hide_hud: bool = False):
     """
     Take a screenshot of exactly one thing in Altium, returned as viewable image content.
+
+    This shows a sheet or board exactly as Altium does, unsaved changes
+    included. render_sheet and render_pcb draw their own simplified picture
+    instead, without bringing Altium to the front.
 
     Say what to capture with `target`:
         "current"            the Altium window as it is now (the default).

@@ -41,6 +41,14 @@ class ToolDocsTest(unittest.TestCase):
             annotations = self.tools[name].annotations
             self.assertFalse(annotations and annotations.readOnlyHint, name)
 
+    def test_render_sheet_is_not_taken_for_altiums_view(self):
+        # An agent took its picture for the sheet itself, and a sheet with
+        # only a pasted block diagram for a blank one
+        text = " ".join(self.tools["render_sheet"].description.split())
+        for words in ("not Altium's screen", "get_screenshot", '"pictures" and "not_drawn"'):
+            self.assertIn(words, text)
+        self.assertIn("render_sheet", self.tools["get_screenshot"].description)
+
     def test_only_a_drag_is_a_geometry_change(self):
         # a timed-out objects_in_area must not be reported as changing the design
         self.assertTrue(main._is_mutating("geometry", {"geometry": "drag"}))

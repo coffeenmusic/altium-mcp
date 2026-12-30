@@ -129,7 +129,7 @@
     },
     {
       "name": "render_sheet",
-      "description": "Draw a schematic sheet or part of it as a picture, read from the saved .SchDoc file"
+      "description": "Draw a schematic sheet or part of it as a simplified picture, placed images included, read from the saved .SchDoc file"
     },
     {
       "name": "get_symbol_placement_rules",
@@ -345,7 +345,7 @@
     },
     {
       "name": "get_screenshot",
-      "description": "Take a screenshot of one named thing in Altium: the window, a document, a dialog, a panel or a screen region"
+      "description": "Take a screenshot of one named thing exactly as Altium shows it: the window, a document, a dialog, a panel or a screen region"
     },
     {
       "name": "get_altium_windows",

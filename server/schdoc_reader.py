@@ -10,6 +10,7 @@ Only the standard library is used, so the check can run anywhere and needs no
 running Altium.
 """
 import struct
+import zlib
 from pathlib import Path
 
 _FREESECT, _ENDOFCHAIN = 0xFFFFFFFF, 0xFFFFFFFE
@@ -130,6 +131,41 @@ def read_schdoc_streams(path) -> tuple:
     except KeyError:
         additional = []
     return parse_records(cf.stream("FileHeader")), additional
+
+
+def picture_key(name: str) -> bytes:
+    """A picture's FILENAME the way the "Storage" stream spells it, any case."""
+    return name.encode("cp1252", "replace").lower()
+
+
+def read_pictures(path) -> dict:
+    """The embedded pictures of a .SchDoc: {picture_key(FILENAME): file bytes}.
+    Altium keeps a flat bitmap of each, often smaller than the original and
+    without its transparency."""
+    try:
+        return parse_pictures(CompoundFile(Path(path).read_bytes()).stream("Storage"))
+    except KeyError:
+        return {}
+
+
+def parse_pictures(data: bytes) -> dict:
+    """The pictures of a "Storage" stream: after a text header, one binary
+    record each with 0xD0, the name (length byte first) and the zlib data
+    (4-byte length first). One that cannot be unpacked is left out."""
+    out, off = {}, 0
+    while off + 4 <= len(data):
+        header = struct.unpack_from("<I", data, off)[0]
+        body = data[off + 4:off + 4 + (header & 0xFFFFFF)]
+        off += 4 + (header & 0xFFFFFF)
+        if header >> 24 == 0 or len(body) < 6 or body[0] != 0xD0:
+            continue
+        n = 2 + body[1]
+        try:
+            size = struct.unpack_from("<I", body, n)[0]
+            out[body[2:n].lower()] = zlib.decompress(body[n + 4:n + 4 + size])
+        except (struct.error, zlib.error):
+            continue
+    return out
 
 
 def coord(rec: dict, key: str) -> float:
