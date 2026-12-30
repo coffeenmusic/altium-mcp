@@ -45,6 +45,14 @@ class StackupSourceTest(unittest.TestCase):
         self.assertIn("'total_thickness_mils', TotalThickness + SurfaceThickness", self.src)
         self.assertIn("'thickness_without_soldermask_mils', TotalThickness", self.src)
 
+    def test_each_of_several_dielectrics_is_listed(self):
+        # The upper copper layer's Dielectric gives a core and a prepreg in a
+        # row as one core of their total height
+        self.assertIn("StackupPliesJSON(TheLayerStack, LayerObject, NextLayerObject)", self.src)
+        plies = routine(PCB_UTILS.read_text(encoding="latin-1"), "StackupPliesJSON")
+        self.assertIn("TheLayerStack.Next(eLayerClass_Physical, UpperLayer)", plies)
+        self.assertIn("if Plies.Count > 1 then", plies)
+
 
 if __name__ == "__main__":
     unittest.main()
