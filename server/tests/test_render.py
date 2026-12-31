@@ -282,6 +282,21 @@ class PictureTest(unittest.TestCase):
         r, g, b = px(image, self.BOX, 200, 200, 1000)
         self.assertTrue(100 < r < 156 and 100 < g < 156 and b == 0, (r, g, b))
 
+    def test_tilde_in_a_note(self):
+        for stored, typed in (("~~150pF", "~150pF"), ("~~28s", "~28s"), ("a~1b", "a\nb"), ("~~~1~~1", "~\n~1"),
+                              ("fc~~50MHz~1~1x", "fc~50MHz\n\nx"), ("~", "~"), ("", "")):
+            self.assertEqual(schdoc_reader.note_text({"TEXT": stored}), typed)
+        # drawn as one row of text, as high as "1111" is
+        for kind in ("28", "209"):
+            low = []
+            for stored in ("~~1111", "1111", "~~~1111"):
+                image, _ = self.draw([{"RECORD": kind, "LOCATION.X": "10", "LOCATION.Y": "0", "CORNER.X": "50",
+                                       "CORNER.Y": "40", "TEXT": stored, "ALIGNMENT": "1"}])
+                low.append(max(y for y in range(5, 395) for x in range(105, 495)
+                               if image.getpixel((x, y)) == render.TEXT))
+            self.assertEqual(low[0], low[1])
+            self.assertGreater(low[2], low[1])       # a "~" and a new line
+
     def test_note_sheet_entry_and_bus_entry(self):
         note = {"RECORD": "209", "LOCATION.X": "10", "LOCATION.Y": "10", "CORNER.X": "50", "CORNER.Y": "30",
                 "ISSOLID": "T", "AREACOLOR": "255", "TEXT": "one two~1three", "WORDWRAP": "T", "ALIGNMENT": "1"}

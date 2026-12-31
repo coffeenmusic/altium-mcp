@@ -9,6 +9,7 @@ designator, parameter, body graphic) to the record of its component.
 Only the standard library is used, so the check can run anywhere and needs no
 running Altium.
 """
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -131,6 +132,14 @@ def read_schdoc_streams(path) -> tuple:
     except KeyError:
         additional = []
     return parse_records(cf.stream("FileHeader")), additional
+
+
+def note_text(rec) -> str:
+    """The text of a text frame (28) or note (209) as typed. Altium stores a
+    new line in them as ~1 and a "~" as ~~, so "~150pF" is ~~150pF and the
+    codes have to be read left to right. Other texts, a text string (4) for
+    one, hold "~" as it is: do not decode those."""
+    return re.sub("~([~12])", lambda m: {"~": "~", "1": "\n", "2": "|"}[m[1]], rec.get("TEXT", ""))
 
 
 def picture_key(name: str) -> bytes:

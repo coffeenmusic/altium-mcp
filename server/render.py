@@ -417,7 +417,7 @@ def render_sheet(records: List[dict], bbox=None, dpi: float = 150, pictures: Opt
     [x1, y1, x2, y2] in mils, or the whole drawing. pictures holds the
     embedded ones (schdoc_reader.read_pictures)."""
     import hierarchy_check as hc
-    from schdoc_reader import coord, picture_key
+    from schdoc_reader import coord, note_text, picture_key
     from schematic_check import EM_PER_POINT, PIN_DIR, text_box
 
     hdr = next((r for r in records if r and r.get("RECORD") == "31"), {})
@@ -533,7 +533,7 @@ def render_sheet(records: List[dict], bbox=None, dpi: float = 150, pictures: Opt
         font = _font(cv.d(h), "times.ttf" if "times" in name.lower() else "arial.ttf")
         room = x1 - x0 - 80
         rows = []
-        for para in r.get("TEXT", "").replace("~1", "\n").replace("~2", "|").split("\n"):
+        for para in note_text(r).split("\n"):
             row = ""
             for word in para.split(" "):
                 longer = f"{row} {word}" if row else word
